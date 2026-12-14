@@ -9,6 +9,13 @@ def connecter():
     p = config["postgresql"]
     return psycopg2.connect(host=p["host"], port=p["port"], dbname=p["dbname"], user=p["user"], password=p["password"])
 
+def lister(cur, table, tri):
+    cur.execute(f"SELECT * FROM {table} ORDER BY {tri}")
+    print()
+    print(*(colonne.name for colonne in cur.description), sep=" | ")
+    for ligne in cur.fetchall():
+        print(*ligne, sep=" | ")
+
 def charger_comptes():
     comptes = {}
     for section in config.sections():

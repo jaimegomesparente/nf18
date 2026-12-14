@@ -1,6 +1,8 @@
 from getpass import getpass
+from math import isfinite
 import psycopg2
-from base_donnees import connecter, charger_comptes
+from base_donnees import connecter, charger_comptes, lister
+from requetes import menu_requetes
 
 ROLES = ("admin", "utilisateur")
 
@@ -11,6 +13,30 @@ TYPES_PROJET = {
     "technologique": ("PROJET_TECHNOLOGIQUE", "type_innovation"),
     "artistique": ("PROJET_ARTISTIQUE", "medium_principal"),
     "social": ("PROJET_SOCIAL", "region_cible"),
+}
+
+def texte(saisie):
+    if not saisie:
+        raise ValueError("champ vide")
+    return saisie
+
+def nombre(saisie):
+    valeur = float(saisie.replace(",", "."))
+    if not isfinite(valeur):
+        raise ValueError("nombre invalide")
+    return valeur
+
+# choix du menu -> (table, clé, champs à saisir)
+PARTENAIRES = {
+    "1": ("INCUBATEUR", "id_incubateur", {"nom": texte, "annee_creation": int, "budget_accompagnement": nombre}),
+    "2": ("ONG", "numero_enregistrement", {"numero_enregistrement": texte, "nom": texte, "pays_origine": texte}),
+    "3": ("TRANSPORTEUR", "nom", {"nom": texte, "delai_livraison_moyen": int}),
+}
+
+# type de contrepartie -> (table fille, champs à saisir)
+TYPES_CONTREPARTIE = {
+    "numerique": ("CONTREPARTIE_NUMERIQUE", {"format_fichier": texte, "taille_mo": nombre}),
+    "physique": ("CONTREPARTIE_PHYSIQUE", {"poids_estime": nombre, "frais_livraison": nombre, "nom_transporteur": texte}),
 }
 
 def pseudo_existe(conn, pseudo):
@@ -199,7 +225,7 @@ def ajouter_projet(conn):
     table, colonne = TYPES_PROJET[type_projet]
     titre = input("Titre : ")
     description = input("Description : ")
-    objectif = float(input("Objectif financier (€) : "))
+    objectif = nombre(input("Objectif financier (€) : "))
     date_lancement = input("Date de lancement (AAAA-MM-JJ) : ")
     valeur = input(f"{colonne} : ")
 
@@ -247,6 +273,120 @@ def ajouter_membre(conn):
     cur.close()
     print("Membre ajouté.")
 
+def saisir(champs, modification=False):
+    valeurs = {}
+    for colonne, conversion in champs.items():
+        saisie = input(f"{colonne} : ").strip()
+        if saisie or not modification:
+            valeurs[colonne] = conversion(saisie)
+    return valeurs
+
+def inserer(cur, table, valeurs):
+    cur.execute(f"INSERT INTO {table} ({', '.join(valeurs)}) VALUES ({', '.join(['%s'] * len(valeurs))})", tuple(valeurs.values()))
+
+def modifier(cur, table, cle, identifiant, valeurs):
+    if valeurs:
+        cur.execute(f"UPDATE {table} SET {', '.join(f'{colonne} = %s' for colonne in valeurs)} WHERE {cle} = %s", (*valeurs.values(), identifiant))
+
+def existe(cur, table, cle, identifiant):
+    cur.execute(f"SELECT 1 FROM {table} WHERE {cle} = %s", (identifiant,))
+    return cur.fetchone() is not None
+
+def supprimer(cur, table, cle, identifiant):
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        return "Suppression annulée."
+    cur.execute(f"DELETE FROM {table} WHERE {cle} = %s", (identifiant,))
+    return "Suppression effectuée."
+
+def gerer_soutiens(conn):
+    cur = conn.cursor()
+    lister(cur, "ONG", "nom")
+    cur.execute("SELECT p.id_projet, p.titre, s.numero_enregistrement FROM PROJET p JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet LEFT JOIN SOUTIEN s ON s.id_projet = p.id_projet ORDER BY p.id_projet")
+    print("\nProjet social | Titre | ONG qui le soutient")
+    for id_projet, titre, numero in cur.fetchall():
+        print(f"{id_projet} | {titre} | {numero or 'aucune'}")
+    action = input("1. Ajouter un soutien / 2. Retirer un soutien : ").strip()
+    if action not in ("1", "2"):
+        print("Invalide")
+        return
+    id_projet = int(input("Id du projet social : "))
+    numero = input("Numéro d'enregistrement de l'ONG : ").strip()
+    if action == "1":
+        cur.execute("INSERT INTO SOUTIEN (id_projet, numero_enregistrement) VALUES (%s, %s)", (id_projet, numero))
+    else:
+        cur.execute("DELETE FROM SOUTIEN WHERE id_projet = %s AND numero_enregistrement = %s", (id_projet, numero))
+    modifie = cur.rowcount == 1
+    conn.commit()
+    cur.close()
+    print("Soutien mis à jour." if modifie else "Ce soutien n'existe pas.")
+
+def gerer_partenaires(conn):
+    choix = input("1. Incubateurs / 2. ONG / 3. Transporteurs / 4. Soutiens des ONG aux projets sociaux : ").strip()
+    if choix == "4":
+        gerer_soutiens(conn)
+        return
+    if choix not in PARTENAIRES:
+        print("Invalide")
+        return
+    table, cle, champs = PARTENAIRES[choix]
+    cur = conn.cursor()
+    lister(cur, table, cle)
+    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
+    if action == "1":
+        inserer(cur, table, saisir(champs))
+        message = "Partenaire ajouté."
+    elif action in ("2", "3"):
+        identifiant = input(f"{cle} du partenaire : ").strip()
+        if not existe(cur, table, cle, identifiant):
+            message = "Ce partenaire n'existe pas."
+        elif action == "2":
+            print("Entrée pour garder la valeur actuelle.")
+            modifier(cur, table, cle, identifiant, saisir(champs, modification=True))
+            message = "Partenaire modifié."
+        else:
+            message = supprimer(cur, table, cle, identifiant)
+    else:
+        message = "Invalide"
+    conn.commit()
+    cur.close()
+    print(message)
+
+def gerer_contreparties(conn):
+    voir_contreparties(conn)
+    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
+    cur = conn.cursor()
+    if action == "1":
+        type_contrepartie = input("Type (numerique / physique) : ").strip()
+        if type_contrepartie not in TYPES_CONTREPARTIE:
+            print("Type invalide.")
+            return
+        table, champs = TYPES_CONTREPARTIE[type_contrepartie]
+        if type_contrepartie == "physique":
+            lister(cur, "TRANSPORTEUR", "nom")
+        libelle = texte(input("libelle : ").strip())
+        valeurs = saisir(champs)
+        cur.execute("INSERT INTO CONTREPARTIE (libelle) VALUES (%s) RETURNING id_contrepartie", (libelle,))
+        inserer(cur, table, {"id_contrepartie": cur.fetchone()[0], **valeurs})
+        message = "Contrepartie ajoutée."
+    elif action in ("2", "3"):
+        id_contrepartie = int(input("Id de la contrepartie : "))
+        if not existe(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie):
+            message = "Cette contrepartie n'existe pas."
+        elif action == "2":
+            print("Entrée pour garder la valeur actuelle.")
+            modifier(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie, saisir({"libelle": texte}, modification=True))
+            for table, champs in TYPES_CONTREPARTIE.values():
+                if existe(cur, table, "id_contrepartie", id_contrepartie):
+                    modifier(cur, table, "id_contrepartie", id_contrepartie, saisir(champs, modification=True))
+            message = "Contrepartie modifiée."
+        else:
+            message = supprimer(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie)
+    else:
+        message = "Invalide"
+    conn.commit()
+    cur.close()
+    print(message)
+
 def menu_admin(conn):
     while True:
         print("\n===== CrowdFundr - Administration =====")
@@ -258,22 +398,33 @@ def menu_admin(conn):
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
-        if choix == "0":
-            return
-        elif choix == "1":
-            sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet : ").strip()
-            if sous_choix == "1":
-                ajouter_projet(conn)
-            elif sous_choix == "2":
-                supprimer_projet(conn)
+        try:
+            if choix == "0":
+                return
+            elif choix == "1":
+                sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet : ").strip()
+                if sous_choix == "1":
+                    ajouter_projet(conn)
+                elif sous_choix == "2":
+                    supprimer_projet(conn)
+                else:
+                    print("Invalide")
+            elif choix == "2":
+                ajouter_membre(conn)
+            elif choix == "3":
+                gerer_partenaires(conn)
+            elif choix == "4":
+                gerer_contreparties(conn)
+            elif choix == "5":
+                menu_requetes(conn)
             else:
                 print("Invalide")
-        elif choix == "2":
-            ajouter_membre(conn)
-        elif choix in ("3", "4", "5"):
-            print("A RAJOUTER")
-        else:
-            print("Invalide")
+        except ValueError:
+            conn.rollback()
+            print("Saisie invalide : champ vide ou nombre incorrect.")
+        except (psycopg2.IntegrityError, psycopg2.DataError):
+            conn.rollback()
+            print("Opération refusée : valeur incorrecte, déjà existante ou encore utilisée.")
 
 def main():
     print("===== CrowdFundr =====")
