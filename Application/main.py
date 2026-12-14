@@ -1,4 +1,5 @@
 from getpass import getpass
+import psycopg2
 from base_donnees import connecter, charger_comptes
 
 ROLES = ("admin", "utilisateur")
@@ -40,17 +41,71 @@ def voir_projets(conn):
     for id_projet, titre, objectif, collecte in lignes:
         print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
 
+def voir_contreparties(conn):
+    cur = conn.cursor()
+    cur.execute("""SELECT ct.id_contrepartie, ct.libelle, cn.format_fichier, cn.taille_mo, cp.poids_estime, cp.frais_livraison, t.nom, t.delai_livraison_moyen
+        FROM CONTREPARTIE ct
+        LEFT JOIN CONTREPARTIE_NUMERIQUE cn ON cn.id_contrepartie = ct.id_contrepartie
+        LEFT JOIN CONTREPARTIE_PHYSIQUE cp ON cp.id_contrepartie = ct.id_contrepartie
+        LEFT JOIN TRANSPORTEUR t ON t.nom = cp.nom_transporteur
+        ORDER BY ct.id_contrepartie""")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nId | Libellé | Type | Détails")
+    for id_contrepartie, libelle, format_fichier, taille, poids, frais, transporteur, delai in lignes:
+        if format_fichier is not None:
+            print(f"{id_contrepartie} | {libelle} | Numérique | {format_fichier}, {taille} Mo")
+        else:
+            print(f"{id_contrepartie} | {libelle} | Physique | {poids} kg, livraison {frais} € par {transporteur} ({delai} jours)")
+
 def contribuer(conn, pseudo):
     voir_projets(conn)
     id_projet = int(input("Id du projet : "))
-    montant = float(input("Montant (€) : "))
+    montant = float(input("Montant (€) : ").replace(",", "."))
+    if not montant > 0:
+        print("Le montant doit être supérieur à 0.")
+        return
+    voir_contreparties(conn)
     contrepartie = input("Id de la contrepartie (Entrée pour aucune) : ").strip()
     id_contrepartie = int(contrepartie) if contrepartie else None
     cur = conn.cursor()
-    cur.execute("""INSERT INTO CONTRIBUTION (pseudo, id_projet, date_heure, montant, id_contrepartie) VALUES (%s, %s, NOW(), %s, %s)""", (pseudo, id_projet, montant, id_contrepartie))
+    cur.execute("""INSERT INTO CONTRIBUTION (pseudo, id_projet, date_heure, montant, id_contrepartie) VALUES (%s, %s, clock_timestamp(), %s, %s)""", (pseudo, id_projet, montant, id_contrepartie))
     conn.commit()
     cur.close()
     print("Contribution enregistrée.")
+
+def deposer_avis(conn, pseudo):
+    cur = conn.cursor()
+    # projets auxquels l'utilisateur a contribué et qu'il n'a pas encore notés
+    cur.execute("""SELECT p.id_projet, p.titre FROM PROJET p
+        WHERE EXISTS (SELECT 1 FROM CONTRIBUTION c WHERE c.id_projet = p.id_projet AND c.pseudo = %s)
+        AND NOT EXISTS (SELECT 1 FROM AVIS a WHERE a.id_projet = p.id_projet AND a.pseudo = %s)
+        ORDER BY p.id_projet""", (pseudo, pseudo))
+    projets = dict(cur.fetchall())
+    cur.close()
+    if not projets:
+        print("Aucun projet à noter : il faut avoir contribué au projet et ne pas l'avoir déjà noté.")
+        return
+    print("\nId | Titre")
+    for id_projet, titre in projets.items():
+        print(f"{id_projet} | {titre}")
+    id_projet = int(input("Id du projet : "))
+    if id_projet not in projets:
+        print("Vous ne pouvez pas noter ce projet.")
+        return
+    note = int(input("Note (1 à 5) : "))
+    if note < 1 or note > 5:
+        print("La note doit être comprise entre 1 et 5.")
+        return
+    avis = input("Avis : ").strip()
+    if not avis:
+        print("L'avis ne peut pas être vide.")
+        return
+    cur = conn.cursor()
+    cur.execute("INSERT INTO AVIS (pseudo, id_projet, note, avis_textuel, date_avis) VALUES (%s, %s, %s, %s, clock_timestamp()::date)", (pseudo, id_projet, note, avis))
+    conn.commit()
+    cur.close()
+    print("Avis enregistré.")
 
 def menu_utilisateur(conn, compte):
     while True:
@@ -62,16 +117,24 @@ def menu_utilisateur(conn, compte):
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
-        if choix == "0":
-            return
-        elif choix == "1":
-            voir_projets(conn)
-        elif choix == "3":
-            contribuer(conn, compte["pseudo"])
-        elif choix in ("2", "4"):
-            print("A RAJOUTER")
-        else:
-            print("Invalide")
+        try:
+            if choix == "0":
+                return
+            elif choix == "1":
+                voir_projets(conn)
+            elif choix == "2":
+                voir_contreparties(conn)
+            elif choix == "3":
+                contribuer(conn, compte["pseudo"])
+            elif choix == "4":
+                deposer_avis(conn, compte["pseudo"])
+            else:
+                print("Invalide")
+        except ValueError:
+            print("Saisie invalide : un nombre est attendu.")
+        except (psycopg2.IntegrityError, psycopg2.DataError):
+            conn.rollback()
+            print("Enregistrement refusé : vérifiez les identifiants et les valeurs saisis.")
 
 def supprimer_projet(conn):
     voir_projets(conn)
