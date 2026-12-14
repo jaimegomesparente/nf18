@@ -6,6 +6,6 @@
 | **2 : MCD v2 + MLD** | 25% : MLD | 25% : MLD, Corrections de NDC et MCD v1| 25% : MLD | 25% : Corrections de NDC et MCD v1 |
 | **3 : MLD v2 + SQL (CREATE + INSERT)** | 25% : CREATE.sql, INSERT.sql | 25% : Corrections du MLD, vérification et corrections du SQL | 25% : CREATE.sql, INSERT.sql | 25% : Corrections du MCD v2 et du MLD |
 | **4 : ** | | UPDATE.sql, correction CREATE| SELECT.sql, correction CREATE| : DELETE.sql, création de l'application console python|
-| **5 : ** | | | | |
+| **5 : ** | | Menu utilisateur| | Menu admin|
 | **6 : ** | | | | |
 
