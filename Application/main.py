@@ -4,6 +4,15 @@ from base_donnees import connecter, charger_comptes
 
 ROLES = ("admin", "utilisateur")
 
+ROLES_EQUIPE = {"1": "chefDeProjet", "2": "developpeur", "3": "designer", "4": "communityManager"}
+
+# type de projet -> (table fille, attribut spécifique)
+TYPES_PROJET = {
+    "technologique": ("PROJET_TECHNOLOGIQUE", "type_innovation"),
+    "artistique": ("PROJET_ARTISTIQUE", "medium_principal"),
+    "social": ("PROJET_SOCIAL", "region_cible"),
+}
+
 def pseudo_existe(conn, pseudo):
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM UTILISATEUR WHERE pseudo = %s", (pseudo,))
@@ -136,6 +145,42 @@ def menu_utilisateur(conn, compte):
             conn.rollback()
             print("Enregistrement refusé : vérifiez les identifiants et les valeurs saisis.")
 
+def ajouter_projet(conn):
+    type_projet = input("Type (technologique / artistique / social) : ").strip()
+    if type_projet not in TYPES_PROJET:
+        print("Type invalide.")
+        return
+    table, colonne = TYPES_PROJET[type_projet]
+    titre = input("Titre : ")
+    description = input("Description : ")
+    objectif = float(input("Objectif financier (€) : "))
+    date_lancement = input("Date de lancement (AAAA-MM-JJ) : ")
+    valeur = input(f"{colonne} : ")
+
+    cur = conn.cursor()
+    cur.execute("SELECT id_incubateur, nom FROM INCUBATEUR ORDER BY id_incubateur")
+    for ligne in cur.fetchall():
+        print(*ligne, sep=" | ")
+    incubateur = input("Id de l'incubateur (Entrée pour aucun) : ").strip()
+    id_incubateur = int(incubateur) if incubateur else None
+
+    cur.execute("SELECT id_membre, prenom, nom FROM MEMBRE_EQUIPE ORDER BY id_membre")
+    for ligne in cur.fetchall():
+        print(*ligne, sep=" | ")
+    id_membre = int(input("Id du membre qui porte le projet : "))
+    role = ROLES_EQUIPE.get(input("Rôle (1. chefDeProjet / 2. developpeur / 3. designer / 4. communityManager) : ").strip())
+    if role is None:
+        print("Rôle invalide.")
+        return
+
+    cur.execute("""INSERT INTO PROJET (titre, description, objectif_financier, date_lancement, id_incubateur) VALUES (%s, %s, %s, %s, %s) RETURNING id_projet""", (titre, description, objectif, date_lancement, id_incubateur))
+    id_projet = cur.fetchone()[0]
+    cur.execute(f"INSERT INTO {table} (id_projet, {colonne}) VALUES (%s, %s)", (id_projet, valeur))
+    cur.execute("INSERT INTO PARTICIPATION (id_projet, id_membre, role) VALUES (%s, %s, %s)", (id_projet, id_membre, role))
+    conn.commit()
+    cur.close()
+    print(f"Projet {id_projet} ajouté.")
+
 def supprimer_projet(conn):
     voir_projets(conn)
     id_projet = int(input("Id du projet à supprimer : "))
@@ -170,7 +215,13 @@ def menu_admin(conn):
         if choix == "0":
             return
         elif choix == "1":
-            supprimer_projet(conn)
+            sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet : ").strip()
+            if sous_choix == "1":
+                ajouter_projet(conn)
+            elif sous_choix == "2":
+                supprimer_projet(conn)
+            else:
+                print("Invalide")
         elif choix == "2":
             ajouter_membre(conn)
         elif choix in ("3", "4", "5"):
