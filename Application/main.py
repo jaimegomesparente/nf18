@@ -39,6 +39,8 @@ TYPES_CONTREPARTIE = {
     "physique": ("CONTREPARTIE_PHYSIQUE", {"poids_estime": nombre, "frais_livraison": nombre, "nom_transporteur": texte}),
 }
 
+CHAMPS_MEMBRE = {"nom": texte, "prenom": texte, "pays_residence": texte, "date_naissance": texte}
+
 def pseudo_existe(conn, pseudo):
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM UTILISATEUR WHERE pseudo = %s", (pseudo,))
@@ -298,6 +300,98 @@ def supprimer(cur, table, cle, identifiant):
     cur.execute(f"DELETE FROM {table} WHERE {cle} = %s", (identifiant,))
     return "Suppression effectuée."
 
+def modifier_projet(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet à modifier : "))
+    cur = conn.cursor()
+    if not existe(cur, "PROJET", "id_projet", id_projet):
+        print("Ce projet n'existe pas.")
+        return
+    lister(cur, "INCUBATEUR", "id_incubateur")
+    print("Entrée pour garder la valeur actuelle, 'aucun' pour retirer l'incubateur.")
+    champs = {"titre": texte, "description": texte, "objectif_financier": nombre, "date_lancement": texte,
+              "id_incubateur": lambda saisie: None if saisie == "aucun" else int(saisie)}
+    modifier(cur, "PROJET", "id_projet", id_projet, saisir(champs, modification=True))
+    for table, colonne in TYPES_PROJET.values():
+        if existe(cur, table, "id_projet", id_projet):
+            modifier(cur, table, "id_projet", id_projet, saisir({colonne: texte}, modification=True))
+    conn.commit()
+    cur.close()
+    print("Projet modifié.")
+
+def gerer_equipe(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet : "))
+    cur = conn.cursor()
+    if not existe(cur, "PROJET", "id_projet", id_projet):
+        print("Ce projet n'existe pas.")
+        return
+    cur.execute("SELECT m.id_membre, m.prenom, m.nom, pa.role FROM PARTICIPATION pa JOIN MEMBRE_EQUIPE m ON m.id_membre = pa.id_membre WHERE pa.id_projet = %s ORDER BY m.id_membre", (id_projet,))
+    equipe = cur.fetchall()
+    print("\nÉquipe du projet :")
+    for ligne in equipe:
+        print(*ligne, sep=" | ")
+    action = input("1. Ajouter un membre / 2. Changer un rôle / 3. Retirer un membre : ").strip()
+    if action not in ("1", "2", "3"):
+        print("Invalide")
+        return
+    if action == "1":
+        lister(cur, "MEMBRE_EQUIPE", "id_membre")
+    id_membre = int(input("Id du membre : "))
+    if action != "1" and id_membre not in [ligne[0] for ligne in equipe]:
+        print("Ce membre ne fait pas partie de l'équipe.")
+        return
+    if action == "3":
+        if len(equipe) == 1:
+            print("Impossible : un projet doit garder au moins un membre.")
+            return
+        cur.execute("DELETE FROM PARTICIPATION WHERE id_projet = %s AND id_membre = %s", (id_projet, id_membre))
+    else:
+        role = ROLES_EQUIPE.get(input("Rôle (1. chefDeProjet / 2. developpeur / 3. designer / 4. communityManager) : ").strip())
+        if role is None:
+            print("Rôle invalide.")
+            return
+        if action == "1":
+            cur.execute("INSERT INTO PARTICIPATION (id_projet, id_membre, role) VALUES (%s, %s, %s)", (id_projet, id_membre, role))
+        else:
+            cur.execute("UPDATE PARTICIPATION SET role = %s WHERE id_projet = %s AND id_membre = %s", (role, id_projet, id_membre))
+    conn.commit()
+    cur.close()
+    print("Équipe mise à jour.")
+
+def gerer_membres(conn):
+    cur = conn.cursor()
+    lister(cur, "MEMBRE_EQUIPE", "id_membre")
+    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
+    if action == "1":
+        ajouter_membre(conn)
+        return
+    if action not in ("2", "3"):
+        print("Invalide")
+        return
+    id_membre = int(input("Id du membre : "))
+    if not existe(cur, "MEMBRE_EQUIPE", "id_membre", id_membre):
+        print("Ce membre n'existe pas.")
+        return
+    if action == "2":
+        print("Entrée pour garder la valeur actuelle.")
+        modifier(cur, "MEMBRE_EQUIPE", "id_membre", id_membre, saisir(CHAMPS_MEMBRE, modification=True))
+        message = "Membre modifié."
+    else:
+        # un projet doit garder au moins un membre
+        cur.execute("""SELECT p.titre FROM PARTICIPATION pa JOIN PROJET p ON p.id_projet = pa.id_projet
+            WHERE pa.id_membre = %s
+            AND NOT EXISTS (SELECT 1 FROM PARTICIPATION autre WHERE autre.id_projet = pa.id_projet AND autre.id_membre <> pa.id_membre)
+            ORDER BY p.titre""", (id_membre,))
+        projets = [titre for (titre,) in cur.fetchall()]
+        if projets:
+            print("Impossible : ce membre est le seul de l'équipe de", ", ".join(projets))
+            return
+        message = supprimer(cur, "MEMBRE_EQUIPE", "id_membre", id_membre)
+    conn.commit()
+    cur.close()
+    print(message)
+
 def gerer_soutiens(conn):
     cur = conn.cursor()
     lister(cur, "ONG", "nom")
@@ -402,15 +496,19 @@ def menu_admin(conn):
             if choix == "0":
                 return
             elif choix == "1":
-                sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet : ").strip()
+                sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet / 3. Modifier un projet / 4. Gérer l'équipe d'un projet : ").strip()
                 if sous_choix == "1":
                     ajouter_projet(conn)
                 elif sous_choix == "2":
                     supprimer_projet(conn)
+                elif sous_choix == "3":
+                    modifier_projet(conn)
+                elif sous_choix == "4":
+                    gerer_equipe(conn)
                 else:
                     print("Invalide")
             elif choix == "2":
-                ajouter_membre(conn)
+                gerer_membres(conn)
             elif choix == "3":
                 gerer_partenaires(conn)
             elif choix == "4":
