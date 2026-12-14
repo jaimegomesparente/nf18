@@ -1,22 +1,70 @@
 -- REQUETE 1
--- Quelle est la moyenne des notes des projets sociaux qui sont soutenus par l'ONG
--- nommée Amnesty International, en ne prenant en compte que les utilisateurs ayant
--- apporté une contribution supérieure à 50 euros sur ces projets ? 
+-- Quels projets artistiques font intervenir à la fois Hideo Kojima et Yoji Shinkawa
+-- (membres d'équipe) et ont dépassé leur objectif financier (somme des contributions >
+-- objectif) ?
+SELECT p.id_projet, p.titre, p.objectif_financier, v.montant_collecte
+FROM projet p
+JOIN projet_artistique pa ON pa.id_projet = p.id_projet
+JOIN v_montant_collecte v ON v.id_projet = p.id_projet
+WHERE v.montant_collecte > p.objectif_financier
+  AND p.id_projet IN (
+        SELECT part.id_projet
+        FROM participation part
+        JOIN membre_equipe me ON me.id_membre = part.id_membre
+        WHERE me.nom = 'Kojima' AND me.prenom = 'Hideo'
+  )
+  AND p.id_projet IN (
+        SELECT part.id_projet
+        FROM participation part
+        JOIN membre_equipe me ON me.id_membre = part.id_membre
+        WHERE me.nom = 'Shinkawa' AND me.prenom = 'Yoji'
+  );
 
 -- REQUETE 2
---Pour chaque projet accompagné par un incubateur, combien d'utilisateurs distincts ont
+-- Quelle est la moyenne des notes des projets sociaux qui sont soutenus par l'ONG
+-- nommée Amnesty International, en ne prenant en compte que les utilisateurs ayant
+-- apporté une contribution supérieure à 50 euros sur ces projets ?
+-- IN et EXISTS plutôt que des jointures : un avis ne compte qu'une fois, même si l'utilisateur a contribué plusieurs fois
+SELECT ROUND(AVG(a.note), 2) AS moyenne_notes
+FROM avis a
+WHERE a.id_projet IN (
+        SELECT s.id_projet
+        FROM soutien s
+        JOIN ong o ON o.numero_enregistrement = s.numero_enregistrement
+        WHERE o.nom = 'Amnesty International'
+  )
+  AND EXISTS (
+        SELECT 1
+        FROM contribution c
+        WHERE c.pseudo = a.pseudo
+          AND c.id_projet = a.id_projet
+          AND c.montant > 50
+  );
+
+-- REQUETE 3
+-- Pour chaque projet accompagné par un incubateur, combien d'utilisateurs distincts ont
 -- réclamé au moins une contrepartie physique expédiée via le transporteur "Chronopost"
 -- lors de leurs contributions ?
+-- LEFT JOIN pour afficher aussi les projets à 0
+SELECT p.id_projet, p.titre, COUNT(DISTINCT c.pseudo) AS nb_utilisateurs
+FROM projet p
+LEFT JOIN (
+    contribution c
+    JOIN contrepartie_physique cp ON cp.id_contrepartie = c.id_contrepartie
+                                 AND cp.nom_transporteur = 'Chronopost'
+) ON c.id_projet = p.id_projet
+WHERE p.id_incubateur IS NOT NULL
+GROUP BY p.id_projet, p.titre
+ORDER BY p.id_projet;
 
-
---REQUETE 3 
+--Requete 4
 -- Composition d'une equipe
 SELECT me.prenom, me.nom, me.pays_residence, part.role
 FROM participation part
 JOIN membre_equipe me ON part.id_membre = me.id_membre
 WHERE part.id_projet = 1; -- Projet artistique (Hideo Kojima & Yoji Shinkawa)
 
---requete 4
+--Requete 5
 --Liste des contreparties
 SELECT 
     ct.id_contrepartie,
@@ -31,9 +79,9 @@ FROM contrepartie ct
 LEFT JOIN contrepartie_numerique cn ON ct.id_contrepartie = cn.id_contrepartie
 LEFT JOIN contrepartie_physique cp ON ct.id_contrepartie = cp.id_contrepartie
 LEFT JOIN transporteur t ON cp.nom_transporteur = t.nom
-WHERE ct.id_projet = 2; -- Symphonie des Étoiles; contrepartie : Artbook collector relié cuir
+ORDER BY ct.id_contrepartie;
 
---Requete 4
+--Requete 6
 --Liste des contributions d'un membre 
 SELECT 
     p.titre AS projet,
@@ -47,7 +95,7 @@ WHERE c.pseudo = 'rreis' -- contributions dans les projets 1, 3 et 5
 ORDER BY c.date_heure DESC;
 
 
---Requete 5
+--Requete 7
 --Verification de la possibilité de donné  un avis sur projet ou pas : renvoi un boolean : oui: si l'utilisateur a deja contribué au moins une fois au projet et n'a pas encore donné d'avis
 --exemple ou il enverai oui 
 SELECT 
@@ -60,7 +108,7 @@ SELECT
         WHERE pseudo = 'ajeffery' AND id_projet = 1
     ) AS peut_noter;
 
---Requete 5 bis
+--Requete 7 bis
 --devrai envoyer non car avis déjà donné
 SELECT 
     EXISTS (
@@ -73,7 +121,7 @@ SELECT
     ) AS peut_noter;
 
 
---requete 6
+--Requete 8
 --cherche les informations necessaires qu'on a besoin après que le but de financement soit atteint : 
 -- à qui envoyer le colis,
 -- quoi envoyer; 
@@ -97,20 +145,16 @@ ORDER BY cp.nom_transporteur;
 
 
 
---Requete 7 
+--Requete 9
 --cherche les prinpales statistiques de la plateforme (nb de projets, argent collecté, nb de contributeurs, nb de ong partenaires)
 SELECT 
-    COUNT(DISTINCT p.id_projet) AS total_projets_lances,
-    COALESCE(SUM(c.montant), 0) AS montant_total_collecte,
-    COUNT(DISTINCT c.pseudo) AS total_contributeurs_uniques,
-    COUNT(DISTINCT o.numero_enregistrement) AS total_ong_partenaires
-FROM projet p
-LEFT JOIN contribution c ON p.id_projet = c.id_projet
-LEFT JOIN soutien s ON p.id_projet = s.id_projet
-LEFT JOIN ong o ON s.numero_enregistrement = o.numero_enregistrement; 
+    (SELECT COUNT(*) FROM projet) AS total_projets_lances,
+    (SELECT COALESCE(SUM(montant), 0) FROM contribution) AS montant_total_collecte,
+    (SELECT COUNT(DISTINCT pseudo) FROM contribution) AS total_contributeurs_uniques,
+    (SELECT COUNT(DISTINCT numero_enregistrement) FROM soutien) AS total_ong_partenaires;
 
 
---Requete 8
+--Requete 10
 --Possibilité d'avoir une barre de recherche pour chercher les infos d'un projet. à partir du titre ou de la description
 SELECT 
     id_projet,
@@ -123,7 +167,7 @@ WHERE titre ILIKE '%eau%' -- si on cherche seulement "eau" on va trouver le proj
    OR description ILIKE '%eau%'-- car le titre contient ce mot (Accès Eau Potable pour Tous)
 ORDER BY date_lancement DESC;
 
---Requete 9
+--Requete 11
 --Donne le profil de l'utilisateur, ses avis, projets, notes
 SELECT 
     p.titre AS projet_concerne,
