@@ -50,6 +50,49 @@ def voir_projets(conn):
     for id_projet, titre, objectif, collecte in lignes:
         print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
 
+def voir_detail_projet(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet : "))
+    cur = conn.cursor()
+    cur.execute("""SELECT p.titre, p.description, p.date_lancement, p.objectif_financier, v.montant_collecte, pt.type_innovation, pa.medium_principal, ps.region_cible, i.nom
+        FROM PROJET p
+        JOIN V_MONTANT_COLLECTE v ON v.id_projet = p.id_projet
+        LEFT JOIN PROJET_TECHNOLOGIQUE pt ON pt.id_projet = p.id_projet
+        LEFT JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
+        LEFT JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet
+        LEFT JOIN INCUBATEUR i ON i.id_incubateur = p.id_incubateur
+        WHERE p.id_projet = %s""", (id_projet,))
+    projet = cur.fetchone()
+    if projet is None:
+        cur.close()
+        print("Ce projet n'existe pas.")
+        return
+    cur.execute("""SELECT m.prenom, m.nom, pa.role FROM PARTICIPATION pa JOIN MEMBRE_EQUIPE m ON m.id_membre = pa.id_membre WHERE pa.id_projet = %s ORDER BY m.nom, m.prenom""", (id_projet,))
+    equipe = cur.fetchall()
+    cur.execute("""SELECT o.nom, o.pays_origine FROM SOUTIEN s JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement WHERE s.id_projet = %s ORDER BY o.nom""", (id_projet,))
+    ongs = cur.fetchall()
+    cur.close()
+
+    titre, description, date_lancement, objectif, collecte, innovation, medium, region, incubateur = projet
+    print(f"\n{titre}")
+    print(description)
+    if innovation is not None:
+        print(f"Type : technologique ({innovation})")
+    elif medium is not None:
+        print(f"Type : artistique ({medium})")
+    elif region is not None:
+        print(f"Type : social ({region})")
+    print(f"Date de lancement : {date_lancement:%d/%m/%Y}")
+    print(f"Collecté : {collecte} € sur {objectif} €")
+    print(f"Incubateur : {incubateur or 'aucun'}")
+    print("Équipe :")
+    for prenom, nom, role in equipe:
+        print(f"- {prenom} {nom} ({role})")
+    if ongs:
+        print("ONG partenaires :")
+        for nom, pays in ongs:
+            print(f"- {nom} ({pays})")
+
 def voir_contreparties(conn):
     cur = conn.cursor()
     cur.execute("""SELECT ct.id_contrepartie, ct.libelle, cn.format_fichier, cn.taille_mo, cp.poids_estime, cp.frais_livraison, t.nom, t.delai_livraison_moyen
@@ -123,6 +166,7 @@ def menu_utilisateur(conn, compte):
         print("2. Voir les contreparties")
         print("3. Contribuer à un projet")
         print("4. Déposer un avis")
+        print("5. Voir le détail d'un projet")
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
@@ -137,6 +181,8 @@ def menu_utilisateur(conn, compte):
                 contribuer(conn, compte["pseudo"])
             elif choix == "4":
                 deposer_avis(conn, compte["pseudo"])
+            elif choix == "5":
+                voir_detail_projet(conn)
             else:
                 print("Invalide")
         except ValueError:
