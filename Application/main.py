@@ -1,8 +1,7 @@
+from datetime import date
 from getpass import getpass
-from math import isfinite
 import psycopg2
-from base_donnees import connecter, charger_comptes, lister
-from requetes import menu_requetes
+from base_donnees import connecter, charger_comptes
 
 ROLES = ("admin", "utilisateur")
 
@@ -14,32 +13,6 @@ TYPES_PROJET = {
     "artistique": ("PROJET_ARTISTIQUE", "medium_principal"),
     "social": ("PROJET_SOCIAL", "region_cible"),
 }
-
-def texte(saisie):
-    if not saisie:
-        raise ValueError("champ vide")
-    return saisie
-
-def nombre(saisie):
-    valeur = float(saisie.replace(",", "."))
-    if not isfinite(valeur):
-        raise ValueError("nombre invalide")
-    return valeur
-
-# choix du menu -> (table, clé, champs à saisir)
-PARTENAIRES = {
-    "1": ("INCUBATEUR", "id_incubateur", {"nom": texte, "annee_creation": int, "budget_accompagnement": nombre}),
-    "2": ("ONG", "numero_enregistrement", {"numero_enregistrement": texte, "nom": texte, "pays_origine": texte}),
-    "3": ("TRANSPORTEUR", "nom", {"nom": texte, "delai_livraison_moyen": int}),
-}
-
-# type de contrepartie -> (table fille, champs à saisir)
-TYPES_CONTREPARTIE = {
-    "numerique": ("CONTREPARTIE_NUMERIQUE", {"format_fichier": texte, "taille_mo": nombre}),
-    "physique": ("CONTREPARTIE_PHYSIQUE", {"poids_estime": nombre, "frais_livraison": nombre, "nom_transporteur": texte}),
-}
-
-CHAMPS_MEMBRE = {"nom": texte, "prenom": texte, "pays_residence": texte, "date_naissance": texte}
 
 def pseudo_existe(conn, pseudo):
     cur = conn.cursor()
@@ -77,49 +50,6 @@ def voir_projets(conn):
     print("\nId | Titre | Objectif | Collecté")
     for id_projet, titre, objectif, collecte in lignes:
         print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
-
-def voir_detail_projet(conn):
-    voir_projets(conn)
-    id_projet = int(input("Id du projet : "))
-    cur = conn.cursor()
-    cur.execute("""SELECT p.titre, p.description, p.date_lancement, p.objectif_financier, v.montant_collecte, pt.type_innovation, pa.medium_principal, ps.region_cible, i.nom
-        FROM PROJET p
-        JOIN V_MONTANT_COLLECTE v ON v.id_projet = p.id_projet
-        LEFT JOIN PROJET_TECHNOLOGIQUE pt ON pt.id_projet = p.id_projet
-        LEFT JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
-        LEFT JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet
-        LEFT JOIN INCUBATEUR i ON i.id_incubateur = p.id_incubateur
-        WHERE p.id_projet = %s""", (id_projet,))
-    projet = cur.fetchone()
-    if projet is None:
-        cur.close()
-        print("Ce projet n'existe pas.")
-        return
-    cur.execute("""SELECT m.prenom, m.nom, pa.role FROM PARTICIPATION pa JOIN MEMBRE_EQUIPE m ON m.id_membre = pa.id_membre WHERE pa.id_projet = %s ORDER BY m.nom, m.prenom""", (id_projet,))
-    equipe = cur.fetchall()
-    cur.execute("""SELECT o.nom, o.pays_origine FROM SOUTIEN s JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement WHERE s.id_projet = %s ORDER BY o.nom""", (id_projet,))
-    ongs = cur.fetchall()
-    cur.close()
-
-    titre, description, date_lancement, objectif, collecte, innovation, medium, region, incubateur = projet
-    print(f"\n{titre}")
-    print(description)
-    if innovation is not None:
-        print(f"Type : technologique ({innovation})")
-    elif medium is not None:
-        print(f"Type : artistique ({medium})")
-    elif region is not None:
-        print(f"Type : social ({region})")
-    print(f"Date de lancement : {date_lancement:%d/%m/%Y}")
-    print(f"Collecté : {collecte} € sur {objectif} €")
-    print(f"Incubateur : {incubateur or 'aucun'}")
-    print("Équipe :")
-    for prenom, nom, role in equipe:
-        print(f"- {prenom} {nom} ({role})")
-    if ongs:
-        print("ONG partenaires :")
-        for nom, pays in ongs:
-            print(f"- {nom} ({pays})")
 
 def voir_contreparties(conn):
     cur = conn.cursor()
@@ -194,7 +124,6 @@ def menu_utilisateur(conn, compte):
         print("2. Voir les contreparties")
         print("3. Contribuer à un projet")
         print("4. Déposer un avis")
-        print("5. Voir le détail d'un projet")
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
@@ -209,8 +138,6 @@ def menu_utilisateur(conn, compte):
                 contribuer(conn, compte["pseudo"])
             elif choix == "4":
                 deposer_avis(conn, compte["pseudo"])
-            elif choix == "5":
-                voir_detail_projet(conn)
             else:
                 print("Invalide")
         except ValueError:
@@ -227,7 +154,7 @@ def ajouter_projet(conn):
     table, colonne = TYPES_PROJET[type_projet]
     titre = input("Titre : ")
     description = input("Description : ")
-    objectif = nombre(input("Objectif financier (€) : "))
+    objectif = float(input("Objectif financier (€) : "))
     date_lancement = input("Date de lancement (AAAA-MM-JJ) : ")
     valeur = input(f"{colonne} : ")
 
@@ -255,6 +182,63 @@ def ajouter_projet(conn):
     cur.close()
     print(f"Projet {id_projet} ajouté.")
 
+def modifier_projet(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet à modifier : "))
+    cur = conn.cursor()
+    # les jointures sont dans le même ordre que TYPES_PROJET (technologique, artistique, social)
+    cur.execute("""SELECT p.titre, p.description, p.objectif_financier, p.date_lancement, p.id_incubateur,
+        pt.type_innovation, pa.medium_principal, ps.region_cible
+        FROM PROJET p
+        LEFT JOIN PROJET_TECHNOLOGIQUE pt ON pt.id_projet = p.id_projet
+        LEFT JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
+        LEFT JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet
+        WHERE p.id_projet = %s""", (id_projet,))
+    projet = cur.fetchone()
+    if projet is None:
+        cur.close()
+        print("Projet introuvable.")
+        return
+    titre, description, objectif, date_lancement, id_incubateur, *specifiques = projet
+    type_projet, valeur = next(((t, v) for t, v in zip(TYPES_PROJET, specifiques) if v is not None), (None, None))
+    if type_projet is None:
+        cur.close()
+        print("Ce projet n'a pas de type (technologique, artistique ou social).")
+        return
+    table, colonne = TYPES_PROJET[type_projet]
+
+    print(f"Projet {type_projet}. Entrée pour garder la valeur actuelle.")
+    titre = input(f"Titre [{titre}] : ").strip() or titre
+    description = input(f"Description [{description}] : ").strip() or description
+    saisie = input(f"Objectif financier (€) [{objectif}] : ").strip()
+    if saisie:
+        objectif = float(saisie.replace(",", "."))
+        if not objectif > 0:
+            cur.close()
+            print("L'objectif doit être supérieur à 0.")
+            return
+    date_lancement = input(f"Date de lancement (AAAA-MM-JJ) [{date_lancement}] : ").strip() or date_lancement
+    valeur = input(f"{colonne} [{valeur}] : ").strip() or valeur
+
+    cur.execute("SELECT id_incubateur, nom FROM INCUBATEUR ORDER BY id_incubateur")
+    for ligne in cur.fetchall():
+        print(*ligne, sep=" | ")
+    saisie = input(f"Id de l'incubateur [{id_incubateur or 'aucun'}] (0 pour aucun) : ").strip()
+    if saisie:
+        id_incubateur = int(saisie) or None
+
+    try:
+        cur.execute("""UPDATE PROJET SET titre = %s, description = %s, objectif_financier = %s, date_lancement = %s, id_incubateur = %s
+            WHERE id_projet = %s""", (titre, description, objectif, date_lancement, id_incubateur, id_projet))
+        cur.execute(f"UPDATE {table} SET {colonne} = %s WHERE id_projet = %s", (valeur, id_projet))
+        conn.commit()
+        print(f"Projet {id_projet} modifié.")
+    except (psycopg2.IntegrityError, psycopg2.DataError):
+        conn.rollback()
+        print("Modification refusée : vérifiez la date et l'id de l'incubateur.")
+    finally:
+        cur.close()
+
 def supprimer_projet(conn):
     voir_projets(conn)
     id_projet = int(input("Id du projet à supprimer : "))
@@ -275,211 +259,279 @@ def ajouter_membre(conn):
     cur.close()
     print("Membre ajouté.")
 
-def saisir(champs, modification=False):
-    valeurs = {}
-    for colonne, conversion in champs.items():
-        saisie = input(f"{colonne} : ").strip()
-        if saisie or not modification:
-            valeurs[colonne] = conversion(saisie)
-    return valeurs
-
-def inserer(cur, table, valeurs):
-    cur.execute(f"INSERT INTO {table} ({', '.join(valeurs)}) VALUES ({', '.join(['%s'] * len(valeurs))})", tuple(valeurs.values()))
-
-def modifier(cur, table, cle, identifiant, valeurs):
-    if valeurs:
-        cur.execute(f"UPDATE {table} SET {', '.join(f'{colonne} = %s' for colonne in valeurs)} WHERE {cle} = %s", (*valeurs.values(), identifiant))
-
-def existe(cur, table, cle, identifiant):
-    cur.execute(f"SELECT 1 FROM {table} WHERE {cle} = %s", (identifiant,))
-    return cur.fetchone() is not None
-
-def supprimer(cur, table, cle, identifiant):
-    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
-        return "Suppression annulée."
-    cur.execute(f"DELETE FROM {table} WHERE {cle} = %s", (identifiant,))
-    return "Suppression effectuée."
-
-def modifier_projet(conn):
-    voir_projets(conn)
-    id_projet = int(input("Id du projet à modifier : "))
+def voir_membres(conn):
     cur = conn.cursor()
-    if not existe(cur, "PROJET", "id_projet", id_projet):
-        print("Ce projet n'existe pas.")
+    cur.execute("SELECT id_membre, prenom, nom, pays_residence, date_naissance FROM MEMBRE_EQUIPE ORDER BY id_membre")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nId | Prénom | Nom | Pays | Date de naissance")
+    for ligne in lignes:
+        print(*ligne, sep=" | ")
+
+def voir_equipe(conn, id_projet):
+    cur = conn.cursor()
+    cur.execute("""SELECT me.id_membre, me.prenom, me.nom, part.role FROM PARTICIPATION part
+        JOIN MEMBRE_EQUIPE me ON me.id_membre = part.id_membre
+        WHERE part.id_projet = %s ORDER BY me.id_membre""", (id_projet,))
+    equipe = {id_membre: (prenom, nom, role) for id_membre, prenom, nom, role in cur.fetchall()}
+    cur.close()
+    print("\nId | Prénom | Nom | Rôle")
+    for id_membre, (prenom, nom, role) in equipe.items():
+        print(f"{id_membre} | {prenom} | {nom} | {role}")
+    return equipe
+
+def choisir_role():
+    return ROLES_EQUIPE.get(input("Rôle (1. chefDeProjet / 2. developpeur / 3. designer / 4. communityManager) : ").strip())
+
+def modifier_membre(conn):
+    voir_membres(conn)
+    id_membre = int(input("Id du membre à modifier : "))
+    cur = conn.cursor()
+    cur.execute("SELECT nom, prenom, pays_residence, date_naissance FROM MEMBRE_EQUIPE WHERE id_membre = %s", (id_membre,))
+    membre = cur.fetchone()
+    if membre is None:
+        cur.close()
+        print("Membre introuvable.")
         return
-    lister(cur, "INCUBATEUR", "id_incubateur")
-    print("Entrée pour garder la valeur actuelle, 'aucun' pour retirer l'incubateur.")
-    champs = {"titre": texte, "description": texte, "objectif_financier": nombre, "date_lancement": texte,
-              "id_incubateur": lambda saisie: None if saisie == "aucun" else int(saisie)}
-    modifier(cur, "PROJET", "id_projet", id_projet, saisir(champs, modification=True))
-    for table, colonne in TYPES_PROJET.values():
-        if existe(cur, table, "id_projet", id_projet):
-            modifier(cur, table, "id_projet", id_projet, saisir({colonne: texte}, modification=True))
+    nom, prenom, pays, date_naissance = membre
+
+    print("Entrée pour garder la valeur actuelle.")
+    nom = input(f"Nom [{nom}] : ").strip() or nom
+    prenom = input(f"Prénom [{prenom}] : ").strip() or prenom
+    pays = input(f"Pays de résidence [{pays}] : ").strip() or pays
+    date_naissance = input(f"Date de naissance (AAAA-MM-JJ) [{date_naissance}] : ").strip() or date_naissance
+
+    try:
+        cur.execute("""UPDATE MEMBRE_EQUIPE SET nom = %s, prenom = %s, pays_residence = %s, date_naissance = %s
+            WHERE id_membre = %s""", (nom, prenom, pays, date_naissance, id_membre))
+        conn.commit()
+        print(f"Membre {id_membre} modifié.")
+    except (psycopg2.IntegrityError, psycopg2.DataError):
+        conn.rollback()
+        print("Modification refusée : vérifiez la date de naissance.")
+    finally:
+        cur.close()
+
+def supprimer_membre(conn):
+    voir_membres(conn)
+    id_membre = int(input("Id du membre à supprimer : "))
+    cur = conn.cursor()
+    # un projet doit garder au moins un membre : on refuse si le membre est seul sur un projet
+    cur.execute("""SELECT p.id_projet, p.titre FROM PARTICIPATION part
+        JOIN PROJET p ON p.id_projet = part.id_projet
+        WHERE part.id_membre = %s
+        AND NOT EXISTS (SELECT 1 FROM PARTICIPATION autre WHERE autre.id_projet = part.id_projet AND autre.id_membre <> %s)""", (id_membre, id_membre))
+    projets_seul = cur.fetchall()
+    if projets_seul:
+        cur.close()
+        print("Suppression refusée : ce membre est le seul membre des projets suivants :")
+        for id_projet, titre in projets_seul:
+            print(f"{id_projet} | {titre}")
+        return
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        cur.close()
+        print("Suppression annulée.")
+        return
+    cur.execute("DELETE FROM MEMBRE_EQUIPE WHERE id_membre = %s", (id_membre,))
+    supprime = cur.rowcount > 0
     conn.commit()
     cur.close()
-    print("Projet modifié.")
+    print("Membre supprimé." if supprime else "Membre introuvable.")
 
-def gerer_equipe(conn):
+def affecter_membre(conn):
     voir_projets(conn)
     id_projet = int(input("Id du projet : "))
+    equipe = voir_equipe(conn, id_projet)
+    voir_membres(conn)
+    id_membre = int(input("Id du membre à affecter : "))
+    role = choisir_role()
+    if role is None:
+        print("Rôle invalide.")
+        return
     cur = conn.cursor()
-    if not existe(cur, "PROJET", "id_projet", id_projet):
-        print("Ce projet n'existe pas.")
-        return
-    cur.execute("SELECT m.id_membre, m.prenom, m.nom, pa.role FROM PARTICIPATION pa JOIN MEMBRE_EQUIPE m ON m.id_membre = pa.id_membre WHERE pa.id_projet = %s ORDER BY m.id_membre", (id_projet,))
-    equipe = cur.fetchall()
-    print("\nÉquipe du projet :")
-    for ligne in equipe:
-        print(*ligne, sep=" | ")
-    action = input("1. Ajouter un membre / 2. Changer un rôle / 3. Retirer un membre : ").strip()
-    if action not in ("1", "2", "3"):
-        print("Invalide")
-        return
-    if action == "1":
-        lister(cur, "MEMBRE_EQUIPE", "id_membre")
-    id_membre = int(input("Id du membre : "))
-    if action != "1" and id_membre not in [ligne[0] for ligne in equipe]:
-        print("Ce membre ne fait pas partie de l'équipe.")
-        return
-    if action == "3":
-        if len(equipe) == 1:
-            print("Impossible : un projet doit garder au moins un membre.")
-            return
-        cur.execute("DELETE FROM PARTICIPATION WHERE id_projet = %s AND id_membre = %s", (id_projet, id_membre))
-    else:
-        role = ROLES_EQUIPE.get(input("Rôle (1. chefDeProjet / 2. developpeur / 3. designer / 4. communityManager) : ").strip())
-        if role is None:
-            print("Rôle invalide.")
-            return
-        if action == "1":
-            cur.execute("INSERT INTO PARTICIPATION (id_projet, id_membre, role) VALUES (%s, %s, %s)", (id_projet, id_membre, role))
-        else:
+    try:
+        # un membre a un seul rôle par projet : s'il est déjà dans l'équipe, on change son rôle
+        if id_membre in equipe:
             cur.execute("UPDATE PARTICIPATION SET role = %s WHERE id_projet = %s AND id_membre = %s", (role, id_projet, id_membre))
-    conn.commit()
-    cur.close()
-    print("Équipe mise à jour.")
-
-def gerer_membres(conn):
-    cur = conn.cursor()
-    lister(cur, "MEMBRE_EQUIPE", "id_membre")
-    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
-    if action == "1":
-        ajouter_membre(conn)
-        return
-    if action not in ("2", "3"):
-        print("Invalide")
-        return
-    id_membre = int(input("Id du membre : "))
-    if not existe(cur, "MEMBRE_EQUIPE", "id_membre", id_membre):
-        print("Ce membre n'existe pas.")
-        return
-    if action == "2":
-        print("Entrée pour garder la valeur actuelle.")
-        modifier(cur, "MEMBRE_EQUIPE", "id_membre", id_membre, saisir(CHAMPS_MEMBRE, modification=True))
-        message = "Membre modifié."
-    else:
-        # un projet doit garder au moins un membre
-        cur.execute("""SELECT p.titre FROM PARTICIPATION pa JOIN PROJET p ON p.id_projet = pa.id_projet
-            WHERE pa.id_membre = %s
-            AND NOT EXISTS (SELECT 1 FROM PARTICIPATION autre WHERE autre.id_projet = pa.id_projet AND autre.id_membre <> pa.id_membre)
-            ORDER BY p.titre""", (id_membre,))
-        projets = [titre for (titre,) in cur.fetchall()]
-        if projets:
-            print("Impossible : ce membre est le seul de l'équipe de", ", ".join(projets))
-            return
-        message = supprimer(cur, "MEMBRE_EQUIPE", "id_membre", id_membre)
-    conn.commit()
-    cur.close()
-    print(message)
-
-def gerer_soutiens(conn):
-    cur = conn.cursor()
-    lister(cur, "ONG", "nom")
-    cur.execute("SELECT p.id_projet, p.titre, s.numero_enregistrement FROM PROJET p JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet LEFT JOIN SOUTIEN s ON s.id_projet = p.id_projet ORDER BY p.id_projet")
-    print("\nProjet social | Titre | ONG qui le soutient")
-    for id_projet, titre, numero in cur.fetchall():
-        print(f"{id_projet} | {titre} | {numero or 'aucune'}")
-    action = input("1. Ajouter un soutien / 2. Retirer un soutien : ").strip()
-    if action not in ("1", "2"):
-        print("Invalide")
-        return
-    id_projet = int(input("Id du projet social : "))
-    numero = input("Numéro d'enregistrement de l'ONG : ").strip()
-    if action == "1":
-        cur.execute("INSERT INTO SOUTIEN (id_projet, numero_enregistrement) VALUES (%s, %s)", (id_projet, numero))
-    else:
-        cur.execute("DELETE FROM SOUTIEN WHERE id_projet = %s AND numero_enregistrement = %s", (id_projet, numero))
-    modifie = cur.rowcount == 1
-    conn.commit()
-    cur.close()
-    print("Soutien mis à jour." if modifie else "Ce soutien n'existe pas.")
-
-def gerer_partenaires(conn):
-    choix = input("1. Incubateurs / 2. ONG / 3. Transporteurs / 4. Soutiens des ONG aux projets sociaux : ").strip()
-    if choix == "4":
-        gerer_soutiens(conn)
-        return
-    if choix not in PARTENAIRES:
-        print("Invalide")
-        return
-    table, cle, champs = PARTENAIRES[choix]
-    cur = conn.cursor()
-    lister(cur, table, cle)
-    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
-    if action == "1":
-        inserer(cur, table, saisir(champs))
-        message = "Partenaire ajouté."
-    elif action in ("2", "3"):
-        identifiant = input(f"{cle} du partenaire : ").strip()
-        if not existe(cur, table, cle, identifiant):
-            message = "Ce partenaire n'existe pas."
-        elif action == "2":
-            print("Entrée pour garder la valeur actuelle.")
-            modifier(cur, table, cle, identifiant, saisir(champs, modification=True))
-            message = "Partenaire modifié."
+            message = "Rôle du membre mis à jour."
         else:
-            message = supprimer(cur, table, cle, identifiant)
-    else:
-        message = "Invalide"
-    conn.commit()
-    cur.close()
-    print(message)
+            cur.execute("INSERT INTO PARTICIPATION (id_projet, id_membre, role) VALUES (%s, %s, %s)", (id_projet, id_membre, role))
+            message = "Membre affecté au projet."
+        conn.commit()
+        print(message)
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Affectation refusée : vérifiez l'id du projet et l'id du membre.")
+    finally:
+        cur.close()
 
-def gerer_contreparties(conn):
-    voir_contreparties(conn)
-    action = input("1. Ajouter / 2. Modifier / 3. Supprimer : ").strip()
+def retirer_membre(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet : "))
+    equipe = voir_equipe(conn, id_projet)
+    if not equipe:
+        print("Ce projet n'a aucun membre.")
+        return
+    id_membre = int(input("Id du membre à retirer : "))
+    if id_membre not in equipe:
+        print("Ce membre ne fait pas partie de l'équipe du projet.")
+        return
+    if len(equipe) == 1:
+        print("Retrait refusé : un projet doit garder au moins un membre.")
+        return
     cur = conn.cursor()
-    if action == "1":
-        type_contrepartie = input("Type (numerique / physique) : ").strip()
-        if type_contrepartie not in TYPES_CONTREPARTIE:
-            print("Type invalide.")
-            return
-        table, champs = TYPES_CONTREPARTIE[type_contrepartie]
-        if type_contrepartie == "physique":
-            lister(cur, "TRANSPORTEUR", "nom")
-        libelle = texte(input("libelle : ").strip())
-        valeurs = saisir(champs)
-        cur.execute("INSERT INTO CONTREPARTIE (libelle) VALUES (%s) RETURNING id_contrepartie", (libelle,))
-        inserer(cur, table, {"id_contrepartie": cur.fetchone()[0], **valeurs})
-        message = "Contrepartie ajoutée."
-    elif action in ("2", "3"):
-        id_contrepartie = int(input("Id de la contrepartie : "))
-        if not existe(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie):
-            message = "Cette contrepartie n'existe pas."
-        elif action == "2":
-            print("Entrée pour garder la valeur actuelle.")
-            modifier(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie, saisir({"libelle": texte}, modification=True))
-            for table, champs in TYPES_CONTREPARTIE.values():
-                if existe(cur, table, "id_contrepartie", id_contrepartie):
-                    modifier(cur, table, "id_contrepartie", id_contrepartie, saisir(champs, modification=True))
-            message = "Contrepartie modifiée."
-        else:
-            message = supprimer(cur, "CONTREPARTIE", "id_contrepartie", id_contrepartie)
-    else:
-        message = "Invalide"
+    cur.execute("DELETE FROM PARTICIPATION WHERE id_projet = %s AND id_membre = %s", (id_projet, id_membre))
     conn.commit()
     cur.close()
-    print(message)
+    print("Membre retiré du projet.")
+
+def voir_incubateurs(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT id_incubateur, nom, annee_creation, budget_accompagnement FROM INCUBATEUR ORDER BY id_incubateur")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nId | Nom | Année de création | Budget d'accompagnement")
+    for id_incubateur, nom, annee, budget in lignes:
+        print(f"{id_incubateur} | {nom} | {annee} | {budget} €")
+
+def verifier_incubateur(nom, annee, budget):
+    if not nom:
+        print("Le nom ne peut pas être vide.")
+        return False
+    if not 1800 <= annee <= date.today().year:
+        print(f"L'année de création doit être comprise entre 1800 et {date.today().year}.")
+        return False
+    if budget < 0:
+        print("Le budget ne peut pas être négatif.")
+        return False
+    return True
+
+def ajouter_incubateur(conn):
+    nom = input("Nom : ").strip()
+    annee = int(input("Année de création : "))
+    budget = float(input("Budget d'accompagnement (€) : ").replace(",", "."))
+    if not verifier_incubateur(nom, annee, budget):
+        return
+    cur = conn.cursor()
+    cur.execute("INSERT INTO INCUBATEUR (nom, annee_creation, budget_accompagnement) VALUES (%s, %s, %s) RETURNING id_incubateur", (nom, annee, budget))
+    id_incubateur = cur.fetchone()[0]
+    conn.commit()
+    cur.close()
+    print(f"Incubateur {id_incubateur} ajouté.")
+
+def modifier_incubateur(conn):
+    voir_incubateurs(conn)
+    id_incubateur = int(input("Id de l'incubateur à modifier : "))
+    cur = conn.cursor()
+    cur.execute("SELECT nom, annee_creation, budget_accompagnement FROM INCUBATEUR WHERE id_incubateur = %s", (id_incubateur,))
+    incubateur = cur.fetchone()
+    if incubateur is None:
+        cur.close()
+        print("Incubateur introuvable.")
+        return
+    nom, annee, budget = incubateur
+
+    print("Entrée pour garder la valeur actuelle.")
+    nom = input(f"Nom [{nom}] : ").strip() or nom
+    saisie = input(f"Année de création [{annee}] : ").strip()
+    if saisie:
+        annee = int(saisie)
+    saisie = input(f"Budget d'accompagnement (€) [{budget}] : ").strip()
+    if saisie:
+        budget = float(saisie.replace(",", "."))
+    if not verifier_incubateur(nom, annee, budget):
+        cur.close()
+        return
+
+    cur.execute("UPDATE INCUBATEUR SET nom = %s, annee_creation = %s, budget_accompagnement = %s WHERE id_incubateur = %s", (nom, annee, budget, id_incubateur))
+    conn.commit()
+    cur.close()
+    print(f"Incubateur {id_incubateur} modifié.")
+
+def supprimer_incubateur(conn):
+    voir_incubateurs(conn)
+    id_incubateur = int(input("Id de l'incubateur à supprimer : "))
+    cur = conn.cursor()
+    # les projets accompagnés ne sont pas supprimés : leur incubateur passe à NULL (ON DELETE SET NULL)
+    cur.execute("SELECT id_projet, titre FROM PROJET WHERE id_incubateur = %s ORDER BY id_projet", (id_incubateur,))
+    projets = cur.fetchall()
+    if projets:
+        print("Ces projets n'auront plus d'incubateur :")
+        for id_projet, titre in projets:
+            print(f"{id_projet} | {titre}")
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        cur.close()
+        print("Suppression annulée.")
+        return
+    cur.execute("DELETE FROM INCUBATEUR WHERE id_incubateur = %s", (id_incubateur,))
+    supprime = cur.rowcount > 0
+    conn.commit()
+    cur.close()
+    print("Incubateur supprimé." if supprime else "Incubateur introuvable.")
+
+def requete_projets_artistiques(conn):
+    cur = conn.cursor()
+    cur.execute("""SELECT p.id_projet, p.titre, p.objectif_financier, v.montant_collecte
+        FROM PROJET p
+        JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
+        JOIN V_MONTANT_COLLECTE v ON v.id_projet = p.id_projet
+        WHERE v.montant_collecte > p.objectif_financier
+        AND p.id_projet IN (SELECT part.id_projet FROM PARTICIPATION part JOIN MEMBRE_EQUIPE me ON me.id_membre = part.id_membre WHERE me.nom = 'Kojima' AND me.prenom = 'Hideo')
+        AND p.id_projet IN (SELECT part.id_projet FROM PARTICIPATION part JOIN MEMBRE_EQUIPE me ON me.id_membre = part.id_membre WHERE me.nom = 'Shinkawa' AND me.prenom = 'Yoji')
+        ORDER BY p.id_projet""")
+    lignes = cur.fetchall()
+    cur.close()
+    if not lignes:
+        print("Aucun projet ne correspond.")
+        return
+    print("\nId | Titre | Objectif | Collecté")
+    for id_projet, titre, objectif, collecte in lignes:
+        print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
+
+def requete_moyenne_notes(conn):
+    cur = conn.cursor()
+    # IN et EXISTS : un avis ne compte qu'une fois, même si l'utilisateur a contribué plusieurs fois
+    cur.execute("""SELECT ROUND(AVG(a.note), 2) FROM AVIS a
+        WHERE a.id_projet IN (SELECT s.id_projet FROM SOUTIEN s JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement WHERE o.nom = 'Amnesty International')
+        AND EXISTS (SELECT 1 FROM CONTRIBUTION c WHERE c.pseudo = a.pseudo AND c.id_projet = a.id_projet AND c.montant > 50)""")
+    moyenne = cur.fetchone()[0]
+    cur.close()
+    if moyenne is None:
+        print("Aucun avis ne correspond.")
+    else:
+        print(f"\nMoyenne des notes : {moyenne} / 5")
+
+def requete_chronopost(conn):
+    cur = conn.cursor()
+    # LEFT JOIN pour afficher aussi les projets à 0
+    cur.execute("""SELECT p.id_projet, p.titre, COUNT(DISTINCT c.pseudo)
+        FROM PROJET p
+        LEFT JOIN (CONTRIBUTION c JOIN CONTREPARTIE_PHYSIQUE cp ON cp.id_contrepartie = c.id_contrepartie AND cp.nom_transporteur = 'Chronopost') ON c.id_projet = p.id_projet
+        WHERE p.id_incubateur IS NOT NULL
+        GROUP BY p.id_projet, p.titre
+        ORDER BY p.id_projet""")
+    lignes = cur.fetchall()
+    cur.close()
+    if not lignes:
+        print("Aucun projet n'est accompagné par un incubateur.")
+        return
+    print("\nId | Titre | Nombre d'utilisateurs")
+    for id_projet, titre, nb_utilisateurs in lignes:
+        print(f"{id_projet} | {titre} | {nb_utilisateurs}")
+
+def executer_requetes(conn):
+    print("\n1. Projets artistiques avec Hideo Kojima et Yoji Shinkawa ayant dépassé leur objectif")
+    print("2. Moyenne des notes des projets sociaux soutenus par Amnesty International (contributions > 50 €)")
+    print("3. Utilisateurs ayant réclamé une contrepartie expédiée par Chronopost, par projet incubé")
+    sous_choix = input("Requête : ").strip()
+    if sous_choix == "1":
+        requete_projets_artistiques(conn)
+    elif sous_choix == "2":
+        requete_moyenne_notes(conn)
+    elif sous_choix == "3":
+        requete_chronopost(conn)
+    else:
+        print("Invalide")
 
 def menu_admin(conn):
     while True:
@@ -492,37 +544,55 @@ def menu_admin(conn):
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
-        try:
-            if choix == "0":
-                return
-            elif choix == "1":
-                sous_choix = input("1. Ajouter un projet / 2. Supprimer un projet / 3. Modifier un projet / 4. Gérer l'équipe d'un projet : ").strip()
-                if sous_choix == "1":
-                    ajouter_projet(conn)
-                elif sous_choix == "2":
-                    supprimer_projet(conn)
-                elif sous_choix == "3":
-                    modifier_projet(conn)
-                elif sous_choix == "4":
-                    gerer_equipe(conn)
-                else:
-                    print("Invalide")
-            elif choix == "2":
-                gerer_membres(conn)
-            elif choix == "3":
-                gerer_partenaires(conn)
-            elif choix == "4":
-                gerer_contreparties(conn)
-            elif choix == "5":
-                menu_requetes(conn)
+        if choix == "0":
+            return
+        elif choix == "1":
+            sous_choix = input("1. Ajouter un projet / 2. Modifier un projet / 3. Supprimer un projet : ").strip()
+            if sous_choix == "1":
+                ajouter_projet(conn)
+            elif sous_choix == "2":
+                modifier_projet(conn)
+            elif sous_choix == "3":
+                supprimer_projet(conn)
             else:
                 print("Invalide")
-        except ValueError:
-            conn.rollback()
-            print("Saisie invalide : champ vide ou nombre incorrect.")
-        except (psycopg2.IntegrityError, psycopg2.DataError):
-            conn.rollback()
-            print("Opération refusée : valeur incorrecte, déjà existante ou encore utilisée.")
+        elif choix == "2":
+            print("1. Ajouter un membre / 2. Modifier un membre / 3. Supprimer un membre")
+            sous_choix = input("4. Affecter un membre à un projet / 5. Retirer un membre d'un projet : ").strip()
+            if sous_choix == "1":
+                ajouter_membre(conn)
+            elif sous_choix == "2":
+                modifier_membre(conn)
+            elif sous_choix == "3":
+                supprimer_membre(conn)
+            elif sous_choix == "4":
+                affecter_membre(conn)
+            elif sous_choix == "5":
+                retirer_membre(conn)
+            else:
+                print("Invalide")
+        elif choix == "3":
+            partenaire = input("1. Incubateurs / 2. ONG / 3. Transporteurs : ").strip()
+            if partenaire == "1":
+                sous_choix = input("1. Ajouter un incubateur / 2. Modifier un incubateur / 3. Supprimer un incubateur : ").strip()
+                if sous_choix == "1":
+                    ajouter_incubateur(conn)
+                elif sous_choix == "2":
+                    modifier_incubateur(conn)
+                elif sous_choix == "3":
+                    supprimer_incubateur(conn)
+                else:
+                    print("Invalide")
+            elif partenaire in ("2", "3"):
+                print("A RAJOUTER")
+            else:
+                print("Invalide")
+        elif choix == "4":
+            print("A RAJOUTER")
+        elif choix == "5":
+            executer_requetes(conn)
+        else:
+            print("Invalide")
 
 def main():
     print("===== CrowdFundr =====")
