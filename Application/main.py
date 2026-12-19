@@ -469,6 +469,144 @@ def supprimer_incubateur(conn):
     cur.close()
     print("Incubateur supprimé." if supprime else "Incubateur introuvable.")
 
+def voir_ong(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT numero_enregistrement, nom, pays_origine FROM ONG ORDER BY nom")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nNuméro d'enregistrement | Nom | Pays d'origine")
+    for ligne in lignes:
+        print(*ligne, sep=" | ")
+
+def voir_projets_sociaux(conn):
+    cur = conn.cursor()
+    cur.execute("""SELECT p.id_projet, p.titre, ps.region_cible FROM PROJET p
+        JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet ORDER BY p.id_projet""")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nId | Titre | Région cible")
+    for ligne in lignes:
+        print(*ligne, sep=" | ")
+
+def voir_soutiens(conn):
+    cur = conn.cursor()
+    cur.execute("""SELECT p.id_projet, p.titre, o.numero_enregistrement, o.nom FROM SOUTIEN s
+        JOIN PROJET p ON p.id_projet = s.id_projet
+        JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement
+        ORDER BY p.id_projet, o.nom""")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nId projet | Titre | Numéro ONG | Nom ONG")
+    for ligne in lignes:
+        print(*ligne, sep=" | ")
+    return lignes
+
+def ajouter_ong(conn):
+    numero = input("Numéro d'enregistrement : ").strip()
+    nom = input("Nom : ").strip()
+    pays = input("Pays d'origine : ").strip()
+    if not (numero and nom and pays):
+        print("Tous les champs doivent être remplis.")
+        return
+    cur = conn.cursor()
+    try:
+        cur.execute("INSERT INTO ONG (numero_enregistrement, nom, pays_origine) VALUES (%s, %s, %s)", (numero, nom, pays))
+        conn.commit()
+        print("ONG ajoutée.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Ajout refusé : une ONG a déjà ce numéro d'enregistrement.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Ajout refusé : un des champs est trop long.")
+    finally:
+        cur.close()
+
+def modifier_ong(conn):
+    voir_ong(conn)
+    numero_actuel = input("Numéro d'enregistrement de l'ONG à modifier : ").strip()
+    cur = conn.cursor()
+    cur.execute("SELECT nom, pays_origine FROM ONG WHERE numero_enregistrement = %s", (numero_actuel,))
+    ong = cur.fetchone()
+    if ong is None:
+        cur.close()
+        print("ONG introuvable.")
+        return
+    nom, pays = ong
+
+    print("Entrée pour garder la valeur actuelle.")
+    # le changement de numéro est répercuté sur SOUTIEN (ON UPDATE CASCADE)
+    numero = input(f"Numéro d'enregistrement [{numero_actuel}] : ").strip() or numero_actuel
+    nom = input(f"Nom [{nom}] : ").strip() or nom
+    pays = input(f"Pays d'origine [{pays}] : ").strip() or pays
+
+    try:
+        cur.execute("UPDATE ONG SET numero_enregistrement = %s, nom = %s, pays_origine = %s WHERE numero_enregistrement = %s", (numero, nom, pays, numero_actuel))
+        conn.commit()
+        print("ONG modifiée.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Modification refusée : une ONG a déjà ce numéro d'enregistrement.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Modification refusée : un des champs est trop long.")
+    finally:
+        cur.close()
+
+def supprimer_ong(conn):
+    voir_ong(conn)
+    numero = input("Numéro d'enregistrement de l'ONG à supprimer : ").strip()
+    cur = conn.cursor()
+    # les soutiens de l'ONG sont supprimés avec elle (ON DELETE CASCADE), pas les projets
+    cur.execute("""SELECT p.id_projet, p.titre FROM SOUTIEN s JOIN PROJET p ON p.id_projet = s.id_projet
+        WHERE s.numero_enregistrement = %s ORDER BY p.id_projet""", (numero,))
+    projets = cur.fetchall()
+    if projets:
+        print("Ces projets ne seront plus soutenus par cette ONG :")
+        for id_projet, titre in projets:
+            print(f"{id_projet} | {titre}")
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        cur.close()
+        print("Suppression annulée.")
+        return
+    cur.execute("DELETE FROM ONG WHERE numero_enregistrement = %s", (numero,))
+    supprime = cur.rowcount > 0
+    conn.commit()
+    cur.close()
+    print("ONG supprimée." if supprime else "ONG introuvable.")
+
+def lier_ong_projet(conn):
+    voir_projets_sociaux(conn)
+    id_projet = int(input("Id du projet social : "))
+    voir_ong(conn)
+    numero = input("Numéro d'enregistrement de l'ONG : ").strip()
+    cur = conn.cursor()
+    try:
+        cur.execute("INSERT INTO SOUTIEN (id_projet, numero_enregistrement) VALUES (%s, %s)", (id_projet, numero))
+        conn.commit()
+        print("Soutien enregistré.")
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        print("Cette ONG soutient déjà ce projet.")
+    except psycopg2.errors.ForeignKeyViolation:
+        conn.rollback()
+        print("Refusé : le projet doit être un projet social existant et l'ONG doit exister.")
+    finally:
+        cur.close()
+
+def delier_ong_projet(conn):
+    if not voir_soutiens(conn):
+        print("Aucun soutien enregistré.")
+        return
+    id_projet = int(input("Id du projet : "))
+    numero = input("Numéro d'enregistrement de l'ONG : ").strip()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM SOUTIEN WHERE id_projet = %s AND numero_enregistrement = %s", (id_projet, numero))
+    supprime = cur.rowcount > 0
+    conn.commit()
+    cur.close()
+    print("Soutien retiré." if supprime else "Cette ONG ne soutient pas ce projet.")
+
 def requete_projets_artistiques(conn):
     cur = conn.cursor()
     cur.execute("""SELECT p.id_projet, p.titre, p.objectif_financier, v.montant_collecte
@@ -583,7 +721,22 @@ def menu_admin(conn):
                     supprimer_incubateur(conn)
                 else:
                     print("Invalide")
-            elif partenaire in ("2", "3"):
+            elif partenaire == "2":
+                print("1. Ajouter une ONG / 2. Modifier une ONG / 3. Supprimer une ONG")
+                sous_choix = input("4. Lier une ONG à un projet social / 5. Retirer le soutien d'une ONG : ").strip()
+                if sous_choix == "1":
+                    ajouter_ong(conn)
+                elif sous_choix == "2":
+                    modifier_ong(conn)
+                elif sous_choix == "3":
+                    supprimer_ong(conn)
+                elif sous_choix == "4":
+                    lier_ong_projet(conn)
+                elif sous_choix == "5":
+                    delier_ong_projet(conn)
+                else:
+                    print("Invalide")
+            elif partenaire == "3":
                 print("A RAJOUTER")
             else:
                 print("Invalide")
