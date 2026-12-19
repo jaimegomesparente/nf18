@@ -607,6 +607,99 @@ def delier_ong_projet(conn):
     cur.close()
     print("Soutien retiré." if supprime else "Cette ONG ne soutient pas ce projet.")
 
+def voir_transporteurs(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT nom, delai_livraison_moyen FROM TRANSPORTEUR ORDER BY nom")
+    lignes = cur.fetchall()
+    cur.close()
+    print("\nNom | Délai de livraison moyen")
+    for nom, delai in lignes:
+        print(f"{nom} | {delai} jours")
+
+def ajouter_transporteur(conn):
+    nom = input("Nom : ").strip()
+    delai = int(input("Délai de livraison moyen (jours) : "))
+    if not nom:
+        print("Le nom ne peut pas être vide.")
+        return
+    if delai <= 0:
+        print("Le délai doit être supérieur à 0.")
+        return
+    cur = conn.cursor()
+    try:
+        cur.execute("INSERT INTO TRANSPORTEUR (nom, delai_livraison_moyen) VALUES (%s, %s)", (nom, delai))
+        conn.commit()
+        print("Transporteur ajouté.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Ajout refusé : un transporteur porte déjà ce nom.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Ajout refusé : le nom est trop long.")
+    finally:
+        cur.close()
+
+def modifier_transporteur(conn):
+    voir_transporteurs(conn)
+    nom_actuel = input("Nom du transporteur à modifier : ").strip()
+    cur = conn.cursor()
+    cur.execute("SELECT delai_livraison_moyen FROM TRANSPORTEUR WHERE nom = %s", (nom_actuel,))
+    transporteur = cur.fetchone()
+    if transporteur is None:
+        cur.close()
+        print("Transporteur introuvable.")
+        return
+    delai = transporteur[0]
+
+    print("Entrée pour garder la valeur actuelle.")
+    # le changement de nom est répercuté sur CONTREPARTIE_PHYSIQUE (ON UPDATE CASCADE)
+    nom = input(f"Nom [{nom_actuel}] : ").strip() or nom_actuel
+    saisie = input(f"Délai de livraison moyen (jours) [{delai}] : ").strip()
+    if saisie:
+        delai = int(saisie)
+        if delai <= 0:
+            cur.close()
+            print("Le délai doit être supérieur à 0.")
+            return
+
+    try:
+        cur.execute("UPDATE TRANSPORTEUR SET nom = %s, delai_livraison_moyen = %s WHERE nom = %s", (nom, delai, nom_actuel))
+        conn.commit()
+        print("Transporteur modifié.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Modification refusée : un transporteur porte déjà ce nom.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Modification refusée : le nom est trop long.")
+    finally:
+        cur.close()
+
+def supprimer_transporteur(conn):
+    voir_transporteurs(conn)
+    nom = input("Nom du transporteur à supprimer : ").strip()
+    cur = conn.cursor()
+    # ON DELETE RESTRICT : un transporteur qui expédie encore des contreparties ne peut pas être supprimé
+    cur.execute("""SELECT ct.id_contrepartie, ct.libelle FROM CONTREPARTIE_PHYSIQUE cp
+        JOIN CONTREPARTIE ct ON ct.id_contrepartie = cp.id_contrepartie
+        WHERE cp.nom_transporteur = %s ORDER BY ct.id_contrepartie""", (nom,))
+    contreparties = cur.fetchall()
+    if contreparties:
+        cur.close()
+        print("Suppression refusée : ce transporteur expédie encore ces contreparties (changez-leur de transporteur d'abord) :")
+        for id_contrepartie, libelle in contreparties:
+            print(f"{id_contrepartie} | {libelle}")
+        return
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        cur.close()
+        print("Suppression annulée.")
+        return
+    cur.execute("DELETE FROM TRANSPORTEUR WHERE nom = %s", (nom,))
+    supprime = cur.rowcount > 0
+    conn.commit()
+    cur.close()
+    print("Transporteur supprimé." if supprime else "Transporteur introuvable.")
+
 def requete_projets_artistiques(conn):
     cur = conn.cursor()
     cur.execute("""SELECT p.id_projet, p.titre, p.objectif_financier, v.montant_collecte
@@ -737,7 +830,15 @@ def menu_admin(conn):
                 else:
                     print("Invalide")
             elif partenaire == "3":
-                print("A RAJOUTER")
+                sous_choix = input("1. Ajouter un transporteur / 2. Modifier un transporteur / 3. Supprimer un transporteur : ").strip()
+                if sous_choix == "1":
+                    ajouter_transporteur(conn)
+                elif sous_choix == "2":
+                    modifier_transporteur(conn)
+                elif sous_choix == "3":
+                    supprimer_transporteur(conn)
+                else:
+                    print("Invalide")
             else:
                 print("Invalide")
         elif choix == "4":
