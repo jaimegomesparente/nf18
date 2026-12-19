@@ -1,7 +1,9 @@
 from datetime import date
 from getpass import getpass
+from math import isfinite
 import psycopg2
 from base_donnees import connecter, charger_comptes
+from requetes import menu_requetes
 
 ROLES = ("admin", "utilisateur")
 
@@ -13,6 +15,17 @@ TYPES_PROJET = {
     "artistique": ("PROJET_ARTISTIQUE", "medium_principal"),
     "social": ("PROJET_SOCIAL", "region_cible"),
 }
+
+def texte(saisie):
+    if not saisie:
+        raise ValueError("champ vide")
+    return saisie
+
+def nombre(saisie):
+    valeur = float(saisie.replace(",", "."))
+    if not isfinite(valeur):
+        raise ValueError("nombre invalide")
+    return valeur
 
 def pseudo_existe(conn, pseudo):
     cur = conn.cursor()
@@ -51,6 +64,56 @@ def voir_projets(conn):
     for id_projet, titre, objectif, collecte in lignes:
         print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
 
+def voir_detail_projet(conn):
+    voir_projets(conn)
+    id_projet = int(input("Id du projet : "))
+    cur = conn.cursor()
+    cur.execute("""SELECT p.titre, p.description, p.objectif_financier, v.montant_collecte, p.date_lancement, i.nom,
+        pt.type_innovation, pa.medium_principal, ps.region_cible
+        FROM PROJET p
+        JOIN V_MONTANT_COLLECTE v ON v.id_projet = p.id_projet
+        LEFT JOIN INCUBATEUR i ON i.id_incubateur = p.id_incubateur
+        LEFT JOIN PROJET_TECHNOLOGIQUE pt ON pt.id_projet = p.id_projet
+        LEFT JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
+        LEFT JOIN PROJET_SOCIAL ps ON ps.id_projet = p.id_projet
+        WHERE p.id_projet = %s""", (id_projet,))
+    projet = cur.fetchone()
+    if projet is None:
+        cur.close()
+        print("Projet introuvable.")
+        return
+    titre, description, objectif, collecte, date_lancement, incubateur, type_innovation, medium, region = projet
+
+    print(f"\n===== {titre} =====")
+    print(description)
+    if type_innovation is not None:
+        print(f"Type : technologique (innovation : {type_innovation})")
+    elif medium is not None:
+        print(f"Type : artistique (médium principal : {medium})")
+    elif region is not None:
+        print(f"Type : social (région cible : {region})")
+    print(f"Lancé le : {date_lancement}")
+    print(f"Collecté : {collecte} € sur {objectif} € ({collecte / objectif * 100:.0f} %)")
+    print(f"Incubateur : {incubateur or 'aucun'}")
+
+    if region is not None:
+        cur.execute("""SELECT o.nom, o.pays_origine FROM SOUTIEN s
+            JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement
+            WHERE s.id_projet = %s ORDER BY o.nom""", (id_projet,))
+        ong = cur.fetchall()
+        print("ONG partenaires : " + (", ".join(f"{nom} ({pays})" for nom, pays in ong) if ong else "aucune"))
+
+    cur.execute("""SELECT COUNT(DISTINCT c.pseudo), (SELECT COUNT(*) FROM AVIS a WHERE a.id_projet = %s),
+        (SELECT ROUND(AVG(a.note), 1) FROM AVIS a WHERE a.id_projet = %s)
+        FROM CONTRIBUTION c WHERE c.id_projet = %s""", (id_projet, id_projet, id_projet))
+    nb_contributeurs, nb_avis, moyenne = cur.fetchone()
+    cur.close()
+    print(f"Contributeurs : {nb_contributeurs}")
+    print(f"Avis : {nb_avis}" + (f" (note moyenne {moyenne} / 5)" if nb_avis else ""))
+
+    print("\nÉquipe :", end="")
+    voir_equipe(conn, id_projet)
+
 def voir_contreparties(conn):
     cur = conn.cursor()
     cur.execute("""SELECT ct.id_contrepartie, ct.libelle, cn.format_fichier, cn.taille_mo, cp.poids_estime, cp.frais_livraison, t.nom, t.delai_livraison_moyen
@@ -71,7 +134,7 @@ def voir_contreparties(conn):
 def contribuer(conn, pseudo):
     voir_projets(conn)
     id_projet = int(input("Id du projet : "))
-    montant = float(input("Montant (€) : ").replace(",", "."))
+    montant = nombre(input("Montant (€) : "))
     if not montant > 0:
         print("Le montant doit être supérieur à 0.")
         return
@@ -121,9 +184,10 @@ def menu_utilisateur(conn, compte):
     while True:
         print(f"\n===== CrowdFundr - {compte['pseudo']} =====")
         print("1. Voir les projets")
-        print("2. Voir les contreparties")
-        print("3. Contribuer à un projet")
-        print("4. Déposer un avis")
+        print("2. Voir le détail d'un projet")
+        print("3. Voir les contreparties")
+        print("4. Contribuer à un projet")
+        print("5. Déposer un avis")
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
@@ -133,10 +197,12 @@ def menu_utilisateur(conn, compte):
             elif choix == "1":
                 voir_projets(conn)
             elif choix == "2":
-                voir_contreparties(conn)
+                voir_detail_projet(conn)
             elif choix == "3":
-                contribuer(conn, compte["pseudo"])
+                voir_contreparties(conn)
             elif choix == "4":
+                contribuer(conn, compte["pseudo"])
+            elif choix == "5":
                 deposer_avis(conn, compte["pseudo"])
             else:
                 print("Invalide")
@@ -152,11 +218,14 @@ def ajouter_projet(conn):
         print("Type invalide.")
         return
     table, colonne = TYPES_PROJET[type_projet]
-    titre = input("Titre : ")
-    description = input("Description : ")
-    objectif = float(input("Objectif financier (€) : "))
-    date_lancement = input("Date de lancement (AAAA-MM-JJ) : ")
-    valeur = input(f"{colonne} : ")
+    titre = texte(input("Titre : ").strip())
+    description = texte(input("Description : ").strip())
+    objectif = nombre(input("Objectif financier (€) : "))
+    if not objectif > 0:
+        print("L'objectif doit être supérieur à 0.")
+        return
+    date_lancement = input("Date de lancement (AAAA-MM-JJ) : ").strip()
+    valeur = texte(input(f"{colonne} : ").strip())
 
     cur = conn.cursor()
     cur.execute("SELECT id_incubateur, nom FROM INCUBATEUR ORDER BY id_incubateur")
@@ -212,7 +281,7 @@ def modifier_projet(conn):
     description = input(f"Description [{description}] : ").strip() or description
     saisie = input(f"Objectif financier (€) [{objectif}] : ").strip()
     if saisie:
-        objectif = float(saisie.replace(",", "."))
+        objectif = nombre(saisie)
         if not objectif > 0:
             cur.close()
             print("L'objectif doit être supérieur à 0.")
@@ -242,17 +311,22 @@ def modifier_projet(conn):
 def supprimer_projet(conn):
     voir_projets(conn)
     id_projet = int(input("Id du projet à supprimer : "))
+    # ses contributions, avis, participations et soutiens sont supprimés avec lui (ON DELETE CASCADE)
+    if input("Le projet sera supprimé avec ses contributions et ses avis. Confirmer (o/n) : ").strip().lower() != "o":
+        print("Suppression annulée.")
+        return
     cur = conn.cursor()
     cur.execute("DELETE FROM PROJET WHERE id_projet = %s", (id_projet,))
+    supprime = cur.rowcount > 0
     conn.commit()
     cur.close()
-    print("Projet supprimé.")
+    print("Projet supprimé." if supprime else "Projet introuvable.")
 
 def ajouter_membre(conn):
-    nom = input("Nom : ")
-    prenom = input("Prénom : ")
-    pays = input("Pays de résidence : ")
-    date_naissance = input("Date de naissance (AAAA-MM-JJ) : ")
+    nom = texte(input("Nom : ").strip())
+    prenom = texte(input("Prénom : ").strip())
+    pays = texte(input("Pays de résidence : ").strip())
+    date_naissance = input("Date de naissance (AAAA-MM-JJ) : ").strip()
     cur = conn.cursor()
     cur.execute("INSERT INTO MEMBRE_EQUIPE (nom, prenom, pays_residence, date_naissance) VALUES (%s, %s, %s, %s)", (nom, prenom, pays, date_naissance))
     conn.commit()
@@ -409,7 +483,7 @@ def verifier_incubateur(nom, annee, budget):
 def ajouter_incubateur(conn):
     nom = input("Nom : ").strip()
     annee = int(input("Année de création : "))
-    budget = float(input("Budget d'accompagnement (€) : ").replace(",", "."))
+    budget = nombre(input("Budget d'accompagnement (€) : "))
     if not verifier_incubateur(nom, annee, budget):
         return
     cur = conn.cursor()
@@ -438,7 +512,7 @@ def modifier_incubateur(conn):
         annee = int(saisie)
     saisie = input(f"Budget d'accompagnement (€) [{budget}] : ").strip()
     if saisie:
-        budget = float(saisie.replace(",", "."))
+        budget = nombre(saisie)
     if not verifier_incubateur(nom, annee, budget):
         cur.close()
         return
@@ -700,69 +774,137 @@ def supprimer_transporteur(conn):
     cur.close()
     print("Transporteur supprimé." if supprime else "Transporteur introuvable.")
 
-def requete_projets_artistiques(conn):
-    cur = conn.cursor()
-    cur.execute("""SELECT p.id_projet, p.titre, p.objectif_financier, v.montant_collecte
-        FROM PROJET p
-        JOIN PROJET_ARTISTIQUE pa ON pa.id_projet = p.id_projet
-        JOIN V_MONTANT_COLLECTE v ON v.id_projet = p.id_projet
-        WHERE v.montant_collecte > p.objectif_financier
-        AND p.id_projet IN (SELECT part.id_projet FROM PARTICIPATION part JOIN MEMBRE_EQUIPE me ON me.id_membre = part.id_membre WHERE me.nom = 'Kojima' AND me.prenom = 'Hideo')
-        AND p.id_projet IN (SELECT part.id_projet FROM PARTICIPATION part JOIN MEMBRE_EQUIPE me ON me.id_membre = part.id_membre WHERE me.nom = 'Shinkawa' AND me.prenom = 'Yoji')
-        ORDER BY p.id_projet""")
-    lignes = cur.fetchall()
-    cur.close()
-    if not lignes:
-        print("Aucun projet ne correspond.")
+def ajouter_contrepartie(conn):
+    type_contrepartie = input("Type (numerique / physique) : ").strip().lower().replace("é", "e")
+    if type_contrepartie not in ("numerique", "physique"):
+        print("Type invalide.")
         return
-    print("\nId | Titre | Objectif | Collecté")
-    for id_projet, titre, objectif, collecte in lignes:
-        print(f"{id_projet} | {titre} | {objectif} € | {collecte} €")
-
-def requete_moyenne_notes(conn):
-    cur = conn.cursor()
-    # IN et EXISTS : un avis ne compte qu'une fois, même si l'utilisateur a contribué plusieurs fois
-    cur.execute("""SELECT ROUND(AVG(a.note), 2) FROM AVIS a
-        WHERE a.id_projet IN (SELECT s.id_projet FROM SOUTIEN s JOIN ONG o ON o.numero_enregistrement = s.numero_enregistrement WHERE o.nom = 'Amnesty International')
-        AND EXISTS (SELECT 1 FROM CONTRIBUTION c WHERE c.pseudo = a.pseudo AND c.id_projet = a.id_projet AND c.montant > 50)""")
-    moyenne = cur.fetchone()[0]
-    cur.close()
-    if moyenne is None:
-        print("Aucun avis ne correspond.")
-    else:
-        print(f"\nMoyenne des notes : {moyenne} / 5")
-
-def requete_chronopost(conn):
-    cur = conn.cursor()
-    # LEFT JOIN pour afficher aussi les projets à 0
-    cur.execute("""SELECT p.id_projet, p.titre, COUNT(DISTINCT c.pseudo)
-        FROM PROJET p
-        LEFT JOIN (CONTRIBUTION c JOIN CONTREPARTIE_PHYSIQUE cp ON cp.id_contrepartie = c.id_contrepartie AND cp.nom_transporteur = 'Chronopost') ON c.id_projet = p.id_projet
-        WHERE p.id_incubateur IS NOT NULL
-        GROUP BY p.id_projet, p.titre
-        ORDER BY p.id_projet""")
-    lignes = cur.fetchall()
-    cur.close()
-    if not lignes:
-        print("Aucun projet n'est accompagné par un incubateur.")
+    libelle = input("Libellé : ").strip()
+    if not libelle:
+        print("Le libellé ne peut pas être vide.")
         return
-    print("\nId | Titre | Nombre d'utilisateurs")
-    for id_projet, titre, nb_utilisateurs in lignes:
-        print(f"{id_projet} | {titre} | {nb_utilisateurs}")
-
-def executer_requetes(conn):
-    print("\n1. Projets artistiques avec Hideo Kojima et Yoji Shinkawa ayant dépassé leur objectif")
-    print("2. Moyenne des notes des projets sociaux soutenus par Amnesty International (contributions > 50 €)")
-    print("3. Utilisateurs ayant réclamé une contrepartie expédiée par Chronopost, par projet incubé")
-    sous_choix = input("Requête : ").strip()
-    if sous_choix == "1":
-        requete_projets_artistiques(conn)
-    elif sous_choix == "2":
-        requete_moyenne_notes(conn)
-    elif sous_choix == "3":
-        requete_chronopost(conn)
+    if type_contrepartie == "numerique":
+        format_fichier = input("Format du fichier (ex. PDF, MP3) : ").strip()
+        taille = nombre(input("Taille (Mo) : "))
+        if not format_fichier:
+            print("Le format ne peut pas être vide.")
+            return
+        if not taille > 0:
+            print("La taille doit être supérieure à 0.")
+            return
     else:
-        print("Invalide")
+        poids = nombre(input("Poids estimé (kg) : "))
+        frais = nombre(input("Frais de livraison (€) : "))
+        if not poids > 0:
+            print("Le poids doit être supérieur à 0.")
+            return
+        if frais < 0:
+            print("Les frais de livraison ne peuvent pas être négatifs.")
+            return
+        voir_transporteurs(conn)
+        transporteur = input("Nom du transporteur : ").strip()
+
+    cur = conn.cursor()
+    try:
+        # la contrepartie et sa table fille sont enregistrées dans la même transaction
+        cur.execute("INSERT INTO CONTREPARTIE (libelle) VALUES (%s) RETURNING id_contrepartie", (libelle,))
+        id_contrepartie = cur.fetchone()[0]
+        if type_contrepartie == "numerique":
+            cur.execute("INSERT INTO CONTREPARTIE_NUMERIQUE (id_contrepartie, format_fichier, taille_mo) VALUES (%s, %s, %s)", (id_contrepartie, format_fichier, taille))
+        else:
+            cur.execute("INSERT INTO CONTREPARTIE_PHYSIQUE (id_contrepartie, poids_estime, frais_livraison, nom_transporteur) VALUES (%s, %s, %s, %s)", (id_contrepartie, poids, frais, transporteur))
+        conn.commit()
+        print(f"Contrepartie {id_contrepartie} ajoutée.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Ajout refusé : ce transporteur n'existe pas.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Ajout refusé : un des champs est trop long ou une valeur est trop grande.")
+    finally:
+        cur.close()
+
+def modifier_contrepartie(conn):
+    voir_contreparties(conn)
+    id_contrepartie = int(input("Id de la contrepartie à modifier : "))
+    cur = conn.cursor()
+    cur.execute("""SELECT ct.libelle, cn.format_fichier, cn.taille_mo, cp.poids_estime, cp.frais_livraison, cp.nom_transporteur
+        FROM CONTREPARTIE ct
+        LEFT JOIN CONTREPARTIE_NUMERIQUE cn ON cn.id_contrepartie = ct.id_contrepartie
+        LEFT JOIN CONTREPARTIE_PHYSIQUE cp ON cp.id_contrepartie = ct.id_contrepartie
+        WHERE ct.id_contrepartie = %s""", (id_contrepartie,))
+    contrepartie = cur.fetchone()
+    if contrepartie is None:
+        cur.close()
+        print("Contrepartie introuvable.")
+        return
+    libelle, format_fichier, taille, poids, frais, transporteur = contrepartie
+    numerique = format_fichier is not None
+
+    print(f"Contrepartie {'numérique' if numerique else 'physique'}. Entrée pour garder la valeur actuelle.")
+    libelle = input(f"Libellé [{libelle}] : ").strip() or libelle
+    if numerique:
+        format_fichier = input(f"Format du fichier [{format_fichier}] : ").strip() or format_fichier
+        saisie = input(f"Taille (Mo) [{taille}] : ").strip()
+        if saisie:
+            taille = nombre(saisie)
+            if not taille > 0:
+                cur.close()
+                print("La taille doit être supérieure à 0.")
+                return
+    else:
+        saisie = input(f"Poids estimé (kg) [{poids}] : ").strip()
+        if saisie:
+            poids = nombre(saisie)
+            if not poids > 0:
+                cur.close()
+                print("Le poids doit être supérieur à 0.")
+                return
+        saisie = input(f"Frais de livraison (€) [{frais}] : ").strip()
+        if saisie:
+            frais = nombre(saisie)
+            if frais < 0:
+                cur.close()
+                print("Les frais de livraison ne peuvent pas être négatifs.")
+                return
+        voir_transporteurs(conn)
+        transporteur = input(f"Nom du transporteur [{transporteur}] : ").strip() or transporteur
+
+    try:
+        cur.execute("UPDATE CONTREPARTIE SET libelle = %s WHERE id_contrepartie = %s", (libelle, id_contrepartie))
+        if numerique:
+            cur.execute("UPDATE CONTREPARTIE_NUMERIQUE SET format_fichier = %s, taille_mo = %s WHERE id_contrepartie = %s", (format_fichier, taille, id_contrepartie))
+        else:
+            cur.execute("UPDATE CONTREPARTIE_PHYSIQUE SET poids_estime = %s, frais_livraison = %s, nom_transporteur = %s WHERE id_contrepartie = %s", (poids, frais, transporteur, id_contrepartie))
+        conn.commit()
+        print(f"Contrepartie {id_contrepartie} modifiée.")
+    except psycopg2.IntegrityError:
+        conn.rollback()
+        print("Modification refusée : ce transporteur n'existe pas.")
+    except psycopg2.DataError:
+        conn.rollback()
+        print("Modification refusée : un des champs est trop long ou une valeur est trop grande.")
+    finally:
+        cur.close()
+
+def supprimer_contrepartie(conn):
+    voir_contreparties(conn)
+    id_contrepartie = int(input("Id de la contrepartie à supprimer : "))
+    cur = conn.cursor()
+    # les contributions sont gardées : leur contrepartie passe à NULL (ON DELETE SET NULL)
+    cur.execute("SELECT COUNT(*) FROM CONTRIBUTION WHERE id_contrepartie = %s", (id_contrepartie,))
+    nb_contributions = cur.fetchone()[0]
+    if nb_contributions:
+        print(f"{nb_contributions} contribution(s) ont choisi cette contrepartie : elles seront gardées, mais sans contrepartie.")
+    if input("Confirmer la suppression (o/n) : ").strip().lower() != "o":
+        cur.close()
+        print("Suppression annulée.")
+        return
+    cur.execute("DELETE FROM CONTREPARTIE WHERE id_contrepartie = %s", (id_contrepartie,))
+    supprime = cur.rowcount > 0
+    conn.commit()
+    cur.close()
+    print("Contrepartie supprimée." if supprime else "Contrepartie introuvable.")
 
 def menu_admin(conn):
     while True:
@@ -775,78 +917,93 @@ def menu_admin(conn):
         print("0. Quitter")
         choix = input("Choix : ").strip()
 
-        if choix == "0":
-            return
-        elif choix == "1":
-            sous_choix = input("1. Ajouter un projet / 2. Modifier un projet / 3. Supprimer un projet : ").strip()
-            if sous_choix == "1":
-                ajouter_projet(conn)
-            elif sous_choix == "2":
-                modifier_projet(conn)
-            elif sous_choix == "3":
-                supprimer_projet(conn)
-            else:
-                print("Invalide")
-        elif choix == "2":
-            print("1. Ajouter un membre / 2. Modifier un membre / 3. Supprimer un membre")
-            sous_choix = input("4. Affecter un membre à un projet / 5. Retirer un membre d'un projet : ").strip()
-            if sous_choix == "1":
-                ajouter_membre(conn)
-            elif sous_choix == "2":
-                modifier_membre(conn)
-            elif sous_choix == "3":
-                supprimer_membre(conn)
-            elif sous_choix == "4":
-                affecter_membre(conn)
-            elif sous_choix == "5":
-                retirer_membre(conn)
-            else:
-                print("Invalide")
-        elif choix == "3":
-            partenaire = input("1. Incubateurs / 2. ONG / 3. Transporteurs : ").strip()
-            if partenaire == "1":
-                sous_choix = input("1. Ajouter un incubateur / 2. Modifier un incubateur / 3. Supprimer un incubateur : ").strip()
+        try:
+            if choix == "0":
+                return
+            elif choix == "1":
+                sous_choix = input("1. Ajouter un projet / 2. Modifier un projet / 3. Supprimer un projet : ").strip()
                 if sous_choix == "1":
-                    ajouter_incubateur(conn)
+                    ajouter_projet(conn)
                 elif sous_choix == "2":
-                    modifier_incubateur(conn)
+                    modifier_projet(conn)
                 elif sous_choix == "3":
-                    supprimer_incubateur(conn)
+                    supprimer_projet(conn)
                 else:
                     print("Invalide")
-            elif partenaire == "2":
-                print("1. Ajouter une ONG / 2. Modifier une ONG / 3. Supprimer une ONG")
-                sous_choix = input("4. Lier une ONG à un projet social / 5. Retirer le soutien d'une ONG : ").strip()
+            elif choix == "2":
+                print("1. Ajouter un membre / 2. Modifier un membre / 3. Supprimer un membre")
+                sous_choix = input("4. Affecter un membre à un projet / 5. Retirer un membre d'un projet : ").strip()
                 if sous_choix == "1":
-                    ajouter_ong(conn)
+                    ajouter_membre(conn)
                 elif sous_choix == "2":
-                    modifier_ong(conn)
+                    modifier_membre(conn)
                 elif sous_choix == "3":
-                    supprimer_ong(conn)
+                    supprimer_membre(conn)
                 elif sous_choix == "4":
-                    lier_ong_projet(conn)
+                    affecter_membre(conn)
                 elif sous_choix == "5":
-                    delier_ong_projet(conn)
+                    retirer_membre(conn)
                 else:
                     print("Invalide")
-            elif partenaire == "3":
-                sous_choix = input("1. Ajouter un transporteur / 2. Modifier un transporteur / 3. Supprimer un transporteur : ").strip()
+            elif choix == "3":
+                partenaire = input("1. Incubateurs / 2. ONG / 3. Transporteurs : ").strip()
+                if partenaire == "1":
+                    sous_choix = input("1. Ajouter un incubateur / 2. Modifier un incubateur / 3. Supprimer un incubateur : ").strip()
+                    if sous_choix == "1":
+                        ajouter_incubateur(conn)
+                    elif sous_choix == "2":
+                        modifier_incubateur(conn)
+                    elif sous_choix == "3":
+                        supprimer_incubateur(conn)
+                    else:
+                        print("Invalide")
+                elif partenaire == "2":
+                    print("1. Ajouter une ONG / 2. Modifier une ONG / 3. Supprimer une ONG")
+                    sous_choix = input("4. Lier une ONG à un projet social / 5. Retirer le soutien d'une ONG : ").strip()
+                    if sous_choix == "1":
+                        ajouter_ong(conn)
+                    elif sous_choix == "2":
+                        modifier_ong(conn)
+                    elif sous_choix == "3":
+                        supprimer_ong(conn)
+                    elif sous_choix == "4":
+                        lier_ong_projet(conn)
+                    elif sous_choix == "5":
+                        delier_ong_projet(conn)
+                    else:
+                        print("Invalide")
+                elif partenaire == "3":
+                    sous_choix = input("1. Ajouter un transporteur / 2. Modifier un transporteur / 3. Supprimer un transporteur : ").strip()
+                    if sous_choix == "1":
+                        ajouter_transporteur(conn)
+                    elif sous_choix == "2":
+                        modifier_transporteur(conn)
+                    elif sous_choix == "3":
+                        supprimer_transporteur(conn)
+                    else:
+                        print("Invalide")
+                else:
+                    print("Invalide")
+            elif choix == "4":
+                sous_choix = input("1. Ajouter une contrepartie / 2. Modifier une contrepartie / 3. Supprimer une contrepartie : ").strip()
                 if sous_choix == "1":
-                    ajouter_transporteur(conn)
+                    ajouter_contrepartie(conn)
                 elif sous_choix == "2":
-                    modifier_transporteur(conn)
+                    modifier_contrepartie(conn)
                 elif sous_choix == "3":
-                    supprimer_transporteur(conn)
+                    supprimer_contrepartie(conn)
                 else:
                     print("Invalide")
+            elif choix == "5":
+                menu_requetes(conn)
             else:
                 print("Invalide")
-        elif choix == "4":
-            print("A RAJOUTER")
-        elif choix == "5":
-            executer_requetes(conn)
-        else:
-            print("Invalide")
+        except ValueError:
+            conn.rollback()
+            print("Saisie invalide : champ vide ou nombre incorrect.")
+        except (psycopg2.IntegrityError, psycopg2.DataError):
+            conn.rollback()
+            print("Opération refusée : valeur incorrecte, déjà existante ou encore utilisée.")
 
 def main():
     print("===== CrowdFundr =====")
